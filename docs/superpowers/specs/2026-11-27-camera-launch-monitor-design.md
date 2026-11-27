@@ -1,6 +1,6 @@
 # Camera Launch Monitor with a Docked ROG Ally X — Design
 
-Status: draft for owner review
+Status: ready for owner approval
 Date: 2026-11-27
 
 ## 1. Intent
@@ -33,17 +33,21 @@ The owner wants:
 3. Docked operation: insert the Ally, the app starts automatically and the
    shot screen faces the golfer on the Ally's display. HDMI out from the dock
    to a TV is optional.
-4. Sending shots to **GSPro** (and the other simulators OpenFlight supports),
-   which can run on the same Ally.
+4. Range practice on the Ally's screen: shot numbers, carry, shot list and
+   session stats. **No simulator in v1** (owner's decision).
 5. Indoor and covered-bay use with full accuracy; reasonable outdoor use with
    the sunlight hardware measures in section 6.
-6. Right- and left-handed golfers (a setting that mirrors the geometry).
+6. Built for a **right-handed** golfer (owner is right-handed). The camera
+   plate and front panel are designed so a mirrored left-handed version can be
+   printed later; software takes handedness as a setting.
 
 ### Non-goals (v1)
 
 - Club data for full swings (club speed, path, face, attack angle). The case
   and trigger are designed for a club camera, but the software is phase 5.
 - A radar. The case keeps a mounting point for an OPS243-A as a fallback only.
+- Simulator connection (GSPro etc.). Planned for a later phase; the copied
+  OpenFlight connectors make it straightforward.
 - Linux / dual boot. The code stays cross-platform, but v1 is built and tested
   on Windows.
 - Cloud sync, phone app/BLE, battery packs, selling the device.
@@ -91,14 +95,19 @@ part of v1.
 
 ### 5.1 Placement
 
-Top view, right-handed golfer, target to the right:
+Top view, right-handed golfer (you stand facing the unit, target on your
+left):
 
 ```
-          [UNIT]  ← cameras + strobe low in the case; Ally screen faces golfer
-            ↓
-   ──────( o )─────→ target
-          [YOU]
+                    [UNIT]  ← cameras + strobe low in the case;
+                      ↓        Ally screen faces the golfer
+   target ←─────────( o )
+                    [YOU]   (right-handed, facing the unit)
 ```
+
+The stereo cameras' view is shifted toward the target side so it covers the
+ball at rest plus the first ~40–50 cm of flight. CAM 3 looks toward the
+golfer's back-swing side to see the club head arrive.
 
 The ball sits at a marked spot a fixed distance in front of the unit. The
 exact distance (expected 0.6–1.0 m) is set by the camera field of view: the
@@ -193,7 +202,7 @@ ball is ~70 cm away. Triggering uses fast sensors wired to the Pico instead:
 | Raspberry Pi Pico 2 (or Pico) | 1 | $5–7 |
 | SparkFun SEN-14262 sound detector | 1 | $18 |
 | Club trigger parts (phase 5, method TBD) | — | $5–10 |
-| USB-C dock with PD pass-through + HDMI + ≥4 USB-A | 1 | $30–60 |
+| USB-C dock with PD pass-through + ≥4 USB-A (HDMI nice to have) | 1 | $30–60 |
 | 100 W+ 2-port USB-C GaN charger | 1 | $25–40 |
 | USB-C PD trigger board (12 V) | 1 | $5–10 |
 | Short right-angle USB-C cable (for the cradle bar) | 1 | $8–15 |
@@ -225,8 +234,9 @@ using sunlight instead of the strobe). Open midday sun isn't guaranteed in v1.
 
 - **Windows 11 on the Ally, no Linux/dual boot** (Claude's call when the
   owner asked which was easier; owner may override).
-  Reasons: GSPro is Windows-only and can then run on the same device; no OS
-  switching; better AMD GPU support for inference (ONNX Runtime + DirectML).
+  Reasons: no OS switching when docking/undocking; better AMD GPU support
+  for inference (ONNX Runtime + DirectML); GSPro (Windows-only) can be added
+  on the same device later without changing platforms.
 - Python 3.12 for the backend, React (from OpenFlight) for the UI, served
   locally and shown full screen on the Ally (Edge kiosk/app window).
   The UI is also reachable at `http://<ally>:8080/display` for a TV/tablet.
@@ -263,11 +273,12 @@ icon). It watches for the **Pico's USB vendor/product ID**:
 7. **Carry:** OpenFlight's `ballistics.py` (drag + Magnus model).
 8. **Quality gate:** every metric carries a confidence. Low-confidence values
    are shown as missing or "estimated", never silently.
-9. **Output:** WebSocket to the UI; GSPro/sim connector; JSONL session log.
+9. **Output:** WebSocket to the UI and a JSONL session log. (Simulator
+   connector comes in a later phase.)
 
 ### 7.4 Putting pipeline
 
-- A UI toggle (and auto-switch when GSPro sends "putter") puts cameras in
+- A UI toggle (later also an auto-switch when a simulator sends "putter") puts cameras in
   continuous ~100 fps mode with the strobe as steady low-power IR
   illumination and short exposure.
 - Motion detection on CAM 1/2 tracks the ball frame to frame (2–4 cm per frame
@@ -298,7 +309,7 @@ NOTICE crediting OpenFlight; this repo becomes **AGPL-3.0-or-later**.
 | Take | Why |
 |---|---|
 | `ballistics.py`, `clubs/`, the `Shot` data types it needs (adapted) | Proven carry model |
-| `gspro/`, `sim/` | Simulator connectors |
+| `gspro/`, `sim/` | Simulator connectors (copied now, wired up in the later simulator phase) |
 | `session_logger.py` | Session logs |
 | `ui/` (React) | Shot screen, stats, shots, camera replay, themes, i18n; remove radar-specific panels |
 | `models/*.onnx` (golf-ball YOLO) and `scripts/vision/` training notebooks | Ball detection starting point |
@@ -315,8 +326,9 @@ code; by default, re-implement rather than copy.
 
 ## 8. Accuracy targets and validation
 
-Validate against a reference launch monitor (borrowed unit or a range with
-TrackMan/GCQuad), 50+ shots across wedge, 7-iron and driver:
+Validate against a **TrackMan** (owner has access), 50+ shots across wedge,
+7-iron and driver, hit with both units capturing the same shots. Also capture
+10+ putts if the TrackMan session supports putting:
 
 | Metric | Target (v1) |
 |---|---|
@@ -333,15 +345,18 @@ changes can be tested without hitting balls.
 ## 9. Phases
 
 1. **Foundation:** repo setup (AGPL, OpenFlight files copied), slim server +
-   UI running on Windows, Pico firmware (trigger + strobe + timestamps), one
+   UI running on Windows (range-practice screens), Pico firmware (trigger + strobe + timestamps), one
    camera in external-trigger mode, auto-start on dock. Case v0 (camera plate
    + cradle) printed.
 2. **Ball launch:** stereo calibration tool, multi-flash detection, 3D
-   triangulation, speed/launch/direction, carry, GSPro connector, replay tool.
+   triangulation, speed/launch/direction, carry, replay tool; first TrackMan
+   comparison session.
 3. **Spin:** marked-ball spin estimation.
 4. **Putting mode.**
 5. **Club camera:** proximity trigger, club speed, path, face.
 6. **Sunlight mode** and optional radar/CDM324 experiments.
+7. **Simulator connection** (GSPro and others, via OpenFlight's connectors),
+   on the Ally or a separate PC, decided then.
 
 ## 10. Risks
 
