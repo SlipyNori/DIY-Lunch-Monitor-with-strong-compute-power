@@ -12,7 +12,9 @@ class Rig:
         self.starts = 0
         self.stops = 0
         self.stop_raises = False
-        self.w = DockWatcher(self.list_ports, self.probe, self.start, self.stop)
+        self.t = 0.0
+        self.w = DockWatcher(self.list_ports, self.probe, self.start, self.stop,
+                             clock=lambda: self.t)
 
     def list_ports(self):
         return [SimpleNamespace(device=d, vid=0x2E8A) for d in self.ports] + [
@@ -135,10 +137,66 @@ def test_start_raising_stays_docked_without_retry():
     def bad():
         r.starts += 1
         raise RuntimeError("x")
-    r.w = DockWatcher(r.list_ports, r.probe, bad, r.stop)
+    r.w = DockWatcher(r.list_ports, r.probe, bad, r.stop, clock=lambda: r.t)
     r.ports = ["COM7"]
     assert r.ticks(6)[-1] == "docked"
     assert r.starts == 1
+
+
+def test_probe_raising_then_succeeding_docks_without_replug():
+    r = Rig()
+    r.ports = ["COM7"]
+    calls = []
+
+    def flaky(port):
+        calls.append(port)
+        if len(calls) < 3:
+            raise OSError("busy")
+        return True
+    r.w._probe = flaky
+    states = r.ticks(5)
+    assert states[-1] == "docked"
+    assert r.starts == 1
+    assert len(calls) == 3  # retried each tick while raising, not after success
+
+
+def test_false_then_true_after_5s_docks():
+    r = Rig()
+    r.ports = ["COM7"]
+    r.probe_results["COM7"] = False
+    r.ticks(3)
+    assert r.starts == 0
+    r.probe_results["COM7"] = True
+    r.t = 4.9
+    r.ticks(2)
+    assert r.starts == 0
+    r.t = 5.0
+    assert r.ticks(2)[-1] == "docked"
+    assert r.starts == 1
+
+
+def test_foreign_pico_probed_at_most_once_per_5s():
+    r = Rig()
+    r.ports = ["COM9"]
+    r.probe_results["COM9"] = False
+    for i in range(30):  # 30 s at 1 tick/s
+        r.t = float(i)
+        r.w.tick()
+    assert len(r.probed) == 6  # t=0,5,10,15,20,25
+
+
+def test_flapping_diylm_port_reprobed_and_redocks():
+    r = Rig()
+    r.ports = ["COM7"]
+    r.ticks(2)
+    r.ports = []
+    r.ticks(2)
+    assert r.w.state == "undocked"
+    n = len(r.probed)
+    r.ports = ["COM7"]
+    r.ticks(2)
+    assert len(r.probed) == n + 1
+    assert (r.starts, r.stops) == (2, 1)
 
 
 # ---------------------------------------------------------------- controller

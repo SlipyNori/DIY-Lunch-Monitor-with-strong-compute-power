@@ -26,22 +26,26 @@ UI_URL = "http://localhost:8080"
 HEALTH_URL = UI_URL + "/healthz"
 HEALTH_TIMEOUT_S = 10.0
 STOP_TIMEOUT_S = 5.0
+REPROBE_S = 5.0  # re-probe a port that answered "not ours" (may still be booting)
 
 
 class DockWatcher:
     def __init__(self, list_ports: Callable, probe: Callable[[str], bool],
                  start: Callable[[], None], stop: Callable[[], None],
-                 debounce_polls: int = 2):
+                 debounce_polls: int = 2, clock: Callable[[], float] = time.monotonic,
+                 reprobe_s: float = REPROBE_S):
         self._list_ports = list_ports
         self._probe = probe
         self._start = start
         self._stop = stop
         self._debounce = debounce_polls
+        self._clock = clock
+        self._reprobe_s = reprobe_s
         self.paused = False
         self._state = "undocked"
         self._present = 0
         self._absent = 0
-        self._probed: dict[str, bool] = {}  # device -> is ours, per appearance
+        self._probed: dict[str, tuple[bool, float]] = {}  # device -> (is ours, when)
         self._docked_port: Optional[str] = None
 
     @property
@@ -82,14 +86,17 @@ class DockWatcher:
         for gone in [p for p in self._probed if p not in ports]:
             del self._probed[gone]
         found = None
+        now = self._clock()
         for p in ports:
-            if p not in self._probed:
+            cached = self._probed.get(p)
+            if cached is None or (not cached[0] and now - cached[1] >= self._reprobe_s):
                 try:
-                    self._probed[p] = bool(self._probe(p))
+                    self._probed[p] = (bool(self._probe(p)), now)
                 except Exception:  # noqa: BLE001
+                    # Transient (booting/busy): don't cache, retry next tick.
                     log.exception("probe failed for %s", p)
-                    self._probed[p] = False
-            if self._probed[p] and found is None:
+                    continue
+            if self._probed[p][0] and found is None:
                 found = p
         if found is None:
             self._present = 0
