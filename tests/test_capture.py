@@ -1,8 +1,11 @@
 import json
+import threading
 import time
 
 import numpy as np
+import pytest
 
+from diylm.camera.base import Frame
 from diylm.camera.fake import FakeCamera
 from diylm.capture import ShotCapture
 
@@ -51,17 +54,116 @@ def test_missing_camera(tmp_path):
 
 
 def test_double_trigger(tmp_path):
-    t = [0.0]
     c1 = FakeCamera("cam1")
-    sc, results, _ = make(tmp_path, [c1], clock=lambda: t[0], frame_timeout_s=0.05)
+    sc, results, _ = make(tmp_path, [c1], lockout_s=0.3, frame_timeout_s=0.05)
     sc.arm(CFG)
     c1.inject(img()); sc.handle_event(shot(1))
-    t[0] = 0.5
-    c1.inject(img()); sc.handle_event(shot(2))
+    sc.handle_event(shot(2))
     assert len(results) == 1
-    t[0] = 2.5
-    sc.handle_event(shot(3))
-    assert len(results) == 2
+    time.sleep(0.35)
+    c1.inject(img()); sc.handle_event(shot(3))
+    assert [r.shot_id for r in results] == [1, 3]
+
+
+class QueueCam(FakeCamera):
+    """Returns queued Frames verbatim (so tests control host_time)."""
+
+    def put(self, frame):
+        self._q.put(frame)
+
+    def grab(self, timeout_s):
+        import queue
+        try:
+            return self._q.get(timeout=max(timeout_s, 0))
+        except queue.Empty:
+            return None
+
+
+def test_stale_frame_not_saved(tmp_path):
+    c1 = QueueCam("cam1")
+    sc, results, _ = make(tmp_path, [c1], frame_timeout_s=0.05)
+    sc.arm(CFG)
+    c1.put(Frame(img(), time.monotonic() - 2.0, 1))  # stale
+    sc.handle_event(shot())
+    assert results[0].missing == ["cam1"] and not (results[0].saved_dir / "cam1.png").exists()
+
+
+def test_stale_discarded_fresh_kept(tmp_path):
+    c1 = QueueCam("cam1")
+    sc, results, _ = make(tmp_path, [c1], frame_timeout_s=0.2)
+    sc.arm(CFG)
+    c1.put(Frame(img(), time.monotonic() - 2.0, 1))
+    c1.put(Frame(img(), time.monotonic(), 2))
+    sc.handle_event(shot())
+    assert results[0].missing == [] and results[0].frames["cam1"].index == 2
+
+
+def test_flush_after_capture(tmp_path):
+    c1 = FakeCamera("cam1")
+    sc, results, _ = make(tmp_path, [c1])
+    sc.arm(CFG)
+    c1.inject(img()); c1.inject(img())
+    sc.handle_event(shot())
+    assert c1._q.empty()
+
+
+class SlowCam(FakeCamera):
+    def __init__(self, name):
+        super().__init__(name)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def grab(self, timeout_s):
+        self.entered.set()
+        self.release.wait(2)
+        return Frame(img(), time.monotonic(), 1)
+
+
+def _mid_grab(tmp_path, action):
+    c1 = SlowCam("cam1")
+    sc, results, statuses = make(tmp_path, [c1])
+    sc.arm(CFG)
+    th = threading.Thread(target=sc.handle_event, args=(shot(),))
+    th.start()
+    assert c1.entered.wait(2)
+    action(sc)
+    c1.release.set()
+    th.join(3)
+    assert not th.is_alive()
+    assert results == [] and statuses == [("capturing", None)]
+    assert not (tmp_path / "S").exists()
+
+
+def test_disarm_mid_grab_drops(tmp_path):
+    _mid_grab(tmp_path, lambda sc: sc.disarm())
+
+
+def test_close_mid_grab_drops(tmp_path):
+    _mid_grab(tmp_path, lambda sc: sc.close())
+
+
+@pytest.mark.parametrize("exc", [OSError("x"), RuntimeError("y")])
+def test_raw_grab_error_is_disconnect(tmp_path, exc):
+    class Boom(FakeCamera):
+        def grab(self, timeout_s):
+            raise exc
+
+    c1, c2 = Boom("cam1"), FakeCamera("cam2")
+    c1.open(); c2.open()
+    sc, results, statuses = make(tmp_path, [c1, c2], frame_timeout_s=0.05)
+    sc.arm(CFG)
+    sc.handle_event(shot())
+    assert not c1.is_open and not c2.is_open and results == []
+    assert statuses[-1] == ("failed", "device disconnected")
+
+
+def test_malformed_shot_ignored(tmp_path):
+    c1 = FakeCamera("cam1")
+    sc, results, statuses = make(tmp_path, [c1])
+    sc.arm(CFG)
+    for bad in ({"t": "shot"}, {**shot(), "id": "1"}, {**shot(), "flash_us": "x"}, {**shot(), "trig_us": None}):
+        sc.handle_event(bad)
+    assert results == [] and statuses == []
 
 
 def test_unplug_mid_capture(tmp_path):
@@ -115,8 +217,13 @@ def test_unknown_events_ignored(tmp_path):
 
 def test_unexpected_exception(tmp_path):
     c1 = FakeCamera("cam1")
-    sc, results, statuses = make(tmp_path, [c1], frame_timeout_s=0.05)
+    results, statuses = [], []
+
+    def boom(r):
+        raise RuntimeError("cb")
+
+    sc = ShotCapture([c1], tmp_path, boom, lambda s, d=None: statuses.append((s, d)), session_id="S")
     sc.arm(CFG)
     c1.inject(img())
-    sc.handle_event({"t": "shot"})  # missing id -> KeyError
+    sc.handle_event(shot())
     assert statuses[-1] == ("failed", "internal error")
