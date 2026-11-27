@@ -212,3 +212,86 @@ def test_callback_exception_does_not_kill_link():
     assert wait_for(lambda: len(seen) == 2)
     assert link.connected
     link.close()
+
+
+def test_close_returns_while_send_blocked_in_write():
+    import threading
+
+    class BlockingWrite(FakeSerial):
+        def __init__(self):
+            super().__init__()
+            self.in_write = threading.Event()
+            self.release = threading.Event()
+
+        def write(self, data):
+            self.in_write.set()
+            self.release.wait(10)
+            raise serial.SerialException("closed")
+
+        def close(self):
+            super().close()
+            self.release.set()
+
+    fake = BlockingWrite()
+    link = PicoLink("p", lambda e: None, open_serial=lambda *a, **k: fake)
+    link.start()
+    errs = []
+
+    def sender():
+        try:
+            link.send({"c": "ping"})
+        except PicoDisconnected as e:
+            errs.append(e)
+
+    t = threading.Thread(target=sender)
+    t.start()
+    assert fake.in_write.wait(2)
+    t0 = time.monotonic()
+    closer = threading.Thread(target=link.close)
+    closer.start()
+    closer.join(2)
+    assert not closer.is_alive()
+    assert time.monotonic() - t0 < 2
+    fake.release.set()
+    t.join(2)
+    assert errs
+
+
+def test_write_timeout_raises_picodisconnected_and_opens_with_write_timeout():
+    kwargs = {}
+    fake = FakeSerial()
+
+    def w(data):
+        raise serial.SerialTimeoutException("write timeout")
+
+    fake.write = w
+
+    def opener(*a, **k):
+        kwargs.update(k)
+        return fake
+
+    link = PicoLink("p", lambda e: None, open_serial=opener)
+    link.start()
+    assert kwargs.get("write_timeout")
+    with pytest.raises(PicoDisconnected):
+        link.send({"c": "ping"})
+    assert link.connected is False
+    link.close()
+
+
+def test_reader_unexpected_exception_reports_disconnected_once():
+    fake = FakeSerial()
+
+    def bad():
+        raise ValueError("I/O operation on closed file")
+
+    fake.readline = bad
+    events = []
+    link = PicoLink("p", events.append, open_serial=lambda *a, **k: fake)
+    link.start()
+    link._thread.join(timeout=2)
+    assert not link._thread.is_alive()
+    assert events == [{"t": "disconnected"}]
+    assert link.connected is False
+    link.close()
+    assert events == [{"t": "disconnected"}]

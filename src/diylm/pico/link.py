@@ -81,7 +81,8 @@ class PicoLink:
         return self._connected
 
     def start(self) -> None:
-        self._ser = self._open_serial(self._port, baudrate=BAUD, timeout=0.1)
+        self._ser = self._open_serial(self._port, baudrate=BAUD, timeout=0.1,
+                                    write_timeout=1)
         self._connected = True
         self._thread = threading.Thread(target=self._run, name="pico-reader",
                                         daemon=True)
@@ -98,15 +99,15 @@ class PicoLink:
         while not self._closing:
             try:
                 line = ser.readline()
-            except (serial.SerialException, OSError):
+                msg = protocol.decode(line) if line else None
+            except Exception:  # noqa: BLE001 - any failure here means the link is unusable
                 if not self._closing:
-                    log.warning("Pico link lost on %s", self._port)
+                    log.warning("Pico link lost on %s", self._port, exc_info=True)
                     self._connected = False
                     self._emit({"t": "disconnected"})
                 return
             if not line:
                 continue
-            msg = protocol.decode(line)
             if msg is None:
                 log.debug("ignoring non-protocol line: %r", line[:80])
                 continue
@@ -118,20 +119,22 @@ class PicoLink:
         contains it)."""
         data = protocol.encode(cmd)
         with self._lock:
-            if not self._connected or self._ser is None:
+            ser = self._ser
+            if not self._connected or ser is None:
                 raise PicoDisconnected(self._port)
             try:
-                self._ser.write(data)
-            except (serial.SerialException, OSError) as exc:
+                ser.write(data)
+            except (serial.SerialException, OSError, ValueError) as exc:
                 self._connected = False
                 raise PicoDisconnected(self._port) from exc
 
     def close(self) -> None:
         """Idempotent; stops the reader and closes the port. Emits no event."""
         self._closing = True
-        with self._lock:
-            self._connected = False
-            ser, self._ser = self._ser, None
+        # Do not take the send lock: a write blocked in the OS would hang us.
+        # Closing the port from here unblocks it.
+        self._connected = False
+        ser, self._ser = self._ser, None
         t = self._thread
         if t is not None and t is not threading.current_thread():
             t.join(timeout=2)
