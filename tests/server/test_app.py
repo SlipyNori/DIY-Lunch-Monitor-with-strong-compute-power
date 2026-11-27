@@ -1,0 +1,326 @@
+import random
+import time
+
+import numpy as np
+import pytest
+
+from diylm.camera.base import TriggerUnsupported
+from diylm.camera.fake import FakeCamera
+from diylm.pico import strobe
+from diylm.pico.link import PicoDisconnected
+from diylm.server import create_app
+from diylm.server.__main__ import parse_args
+
+SHOT_EVT = {"t": "shot", "id": 1, "src": "test", "trig_us": 10, "flash_us": [20, 620, 1220, 1820],
+            "exp_us": 1895}
+
+
+@pytest.fixture
+def ui_dir(tmp_path):
+    d = tmp_path / "ui"
+    (d / "assets").mkdir(parents=True)
+    (d / "index.html").write_text("<html>diylm ui</html>")
+    (d / "assets" / "app.js").write_text("console.log(1)")
+    return d
+
+
+def wait_for(cond, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
+
+
+def events(client, name):
+    return [e["args"][0] if e["args"] else None for e in client.get_received() if e["name"] == name]
+
+
+def never(*_a, **_k):
+    raise AssertionError("hardware touched in mock mode")
+
+
+@pytest.fixture
+def mock_app(ui_dir, tmp_path):
+    app, sio, rt = create_app(mock=True, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
+                              pico_finder=never, camera_factory=never, rng=random.Random(1))
+    yield app, sio, rt
+    rt.shutdown()
+
+
+# ---------- mock mode ----------
+
+def test_mock_simulate_shot_then_get_session(mock_app):
+    app, sio, _ = mock_app
+    c = sio.test_client(app)
+    c.get_received()
+    c.emit("simulate_shot")
+    (msg,) = events(c, "shot")
+    assert msg["shot"]["shot_number"] == 1
+    assert msg["stats"]["shot_count"] == 1
+    c.emit("get_session")
+    (state,) = events(c, "session_state")
+    assert [s["shot_number"] for s in state["shots"]] == [1]
+    assert state["shots"][0] == msg["shot"]
+    assert state["stats"]["shot_count"] == 1
+    assert state["club"] == "driver" and state["mock_mode"] is True and state["debug_mode"] is False
+
+
+def test_get_profiles(mock_app):
+    app, sio, _ = mock_app
+    c = sio.test_client(app)
+    c.get_received()
+    c.emit("get_profiles")
+    (snap,) = events(c, "profiles")
+    assert snap["active_profile_id"] == "default"
+    (p,) = snap["profiles"]
+    assert p["id"] == "default" and p["name"] == "Player" and p["settings"] == {}
+    assert isinstance(p["created_at"], str) and p["created_at"]
+
+
+def test_clear_session(mock_app):
+    app, sio, _ = mock_app
+    c = sio.test_client(app)
+    c.emit("simulate_shot")
+    c.get_received()
+    c.emit("clear_session")
+    (cleared,) = events(c, "session_cleared")
+    assert cleared["shots"] == [] and cleared["profile_id"] == "default"
+    c.emit("get_session")
+    (state,) = events(c, "session_state")
+    assert state["shots"] == [] and state["stats"]["shot_count"] == 0
+
+
+def test_status_queries_get_no_reply(mock_app):
+    app, sio, _ = mock_app
+    c = sio.test_client(app)
+    c.get_received()
+    for name in ("get_trigger_status", "get_radar_config", "get_camera_capture_settings"):
+        c.emit(name)
+    assert c.get_received() == []
+
+
+def test_mock_healthz_and_ui_routes(mock_app):
+    app, _, _ = mock_app
+    http = app.test_client()
+    r = http.get("/healthz")
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "mode": "mock", "pico": False}
+    for path in ("/", "/display"):
+        r = http.get(path)
+        assert r.status_code == 200 and b"diylm ui" in r.data
+    r = http.get("/assets/app.js")
+    assert r.status_code == 200 and b"console.log" in r.data
+    assert http.get("/assets/nope.js").status_code == 404
+
+
+def test_missing_ui_returns_503(tmp_path):
+    app, _, rt = create_app(mock=True, ui_dir=tmp_path / "nothing", capture_dir=tmp_path / "cap")
+    try:
+        r = app.test_client().get("/")
+        assert r.status_code == 503
+        assert b"UI not built: run npm run build in ui/" in r.data
+        assert app.test_client().get("/display").status_code == 503
+    finally:
+        rt.shutdown()
+
+
+# ---------- hardware mode ----------
+
+class FakeLinkFactory:
+    """Stands in for PicoLink; records every link it creates."""
+
+    def __init__(self, fail_send=False):
+        self.links = []
+        self.fail_send = fail_send
+
+    def __call__(self, port, on_event):
+        link = _FakeLink(port, on_event, self.fail_send)
+        self.links.append(link)
+        return link
+
+
+class _FakeLink:
+    def __init__(self, port, on_event, fail_send):
+        self.port, self.on_event, self.fail_send = port, on_event, fail_send
+        self.sent, self.connected, self.closed = [], False, False
+
+    def start(self):
+        self.connected = True
+
+    def send(self, cmd):
+        if self.fail_send:
+            self.connected = False
+            raise PicoDisconnected(self.port)
+        if not self.connected:
+            raise PicoDisconnected(self.port)
+        self.sent.append(cmd)
+
+    def close(self):
+        self.connected = False
+        self.closed = True
+
+
+class NoTriggerCamera(FakeCamera):
+    def set_triggered(self, enabled):
+        if enabled:
+            raise TriggerUnsupported(self.name)
+        super().set_triggered(enabled)
+
+
+def hw_app(ui_dir, tmp_path, links, cams_made, cam_cls=FakeCamera, finder=lambda: "COM9"):
+    def camera_factory():
+        cam = cam_cls("cam1")
+        cams_made.append(cam)
+        return [cam]
+
+    return create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
+                      pico_finder=finder, camera_factory=camera_factory,
+                      link_factory=links, retry_s=0.05)
+
+
+def test_hardware_without_pico_reports_false_and_shutdown_twice(ui_dir, tmp_path):
+    calls = []
+
+    def finder():
+        calls.append(1)
+        return None
+
+    app, _, rt = create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
+                            pico_finder=finder, retry_s=0.05)
+    try:
+        r = app.test_client().get("/healthz")
+        assert r.get_json() == {"ok": True, "mode": "hardware", "pico": False}
+        assert wait_for(lambda: len(calls) >= 2)  # keeps retrying
+    finally:
+        rt.shutdown()
+        rt.shutdown()
+    n = len(calls)
+    time.sleep(0.15)
+    assert len(calls) == n  # retry thread stopped
+
+
+def test_hardware_arms_and_forwards_shot_to_shot_processing(ui_dir, tmp_path):
+    links, cams = FakeLinkFactory(), []
+    app, sio, rt = hw_app(ui_dir, tmp_path, links, cams)
+    try:
+        http = app.test_client()
+        assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "ok")
+        assert http.get("/healthz").get_json() == {"ok": True, "mode": "hardware", "pico": True,
+                                                   "cameras": "ok"}
+        (link,) = links.links
+        assert link.port == "COM9"
+        assert link.sent == [{"c": "config", **strobe.DEFAULTS}, {"c": "arm"}]
+        (cam,) = cams
+        assert cam.is_open and cam.triggered and cam.exposure_us == strobe.exposure_us(strobe.DEFAULTS)
+
+        c = sio.test_client(app)
+        c.get_received()
+        cam.inject(np.zeros((8, 8), np.uint8))
+        link.on_event(dict(SHOT_EVT))
+        procs = events(c, "shot_processing")
+        assert procs[0] == {"state": "capturing"}
+        assert procs[-1]["state"] == "failed" and procs[-1]["detail"]
+        assert events(c, "shot") == []  # phase 1: no shot numbers from real captures
+        assert (tmp_path / "cap").exists()
+        assert list((tmp_path / "cap").rglob("cam1.png"))
+    finally:
+        rt.shutdown()
+    assert link.closed and not cam.is_open
+    assert link.sent[-1] == {"c": "disarm"}
+
+
+def test_pico_disconnect_event_then_reconnect(ui_dir, tmp_path):
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams)
+    http = app.test_client()
+    try:
+        assert wait_for(lambda: http.get("/healthz").get_json()["pico"] is True)
+        first = links.links[0]
+        first.connected = False
+        first.on_event({"t": "disconnected"})
+        assert wait_for(lambda: first.closed and not cams[0].is_open)
+        assert wait_for(lambda: len(links.links) == 2 and http.get("/healthz").get_json()["pico"])
+        assert links.links[1].sent[-1] == {"c": "arm"}
+    finally:
+        rt.shutdown()
+
+
+def test_pico_lost_without_event_is_detected(ui_dir, tmp_path):
+    finder_result = ["COM9"]
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams, finder=lambda: finder_result[0])
+    http = app.test_client()
+    try:
+        assert wait_for(lambda: http.get("/healthz").get_json()["pico"] is True)
+        finder_result[0] = None  # unplugged: nothing to reconnect to
+        links.links[0].connected = False  # a failed send drops it silently
+        assert wait_for(lambda: http.get("/healthz").get_json() ==
+                        {"ok": True, "mode": "hardware", "pico": False})
+        assert links.links[0].closed and not cams[0].is_open
+    finally:
+        rt.shutdown()
+
+
+def test_send_failure_during_connect_drops_link_and_retries(ui_dir, tmp_path):
+    links, cams = FakeLinkFactory(fail_send=True), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams)
+    try:
+        assert wait_for(lambda: len(links.links) >= 2)
+        assert links.links[0].closed
+        assert all(not c.is_open for c in cams[:-1])
+        assert app.test_client().get("/healthz").get_json()["pico"] is False
+    finally:
+        rt.shutdown()
+
+
+def test_trigger_unsupported_keeps_link(ui_dir, tmp_path):
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams, cam_cls=NoTriggerCamera)
+    http = app.test_client()
+    try:
+        assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "trigger-unsupported")
+        assert http.get("/healthz").get_json()["pico"] is True
+        assert len(links.links) == 1 and not links.links[0].closed
+    finally:
+        rt.shutdown()
+
+
+def test_no_cameras_reports_none(ui_dir, tmp_path):
+    links = FakeLinkFactory()
+    app, _, rt = create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
+                            pico_finder=lambda: "COM9", camera_factory=lambda: [],
+                            link_factory=links, retry_s=0.05)
+    http = app.test_client()
+    try:
+        assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "none")
+    finally:
+        rt.shutdown()
+
+
+def test_hardware_ignores_simulate_shot(ui_dir, tmp_path):
+    app, sio, rt = create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
+                              pico_finder=lambda: None, retry_s=0.05)
+    try:
+        c = sio.test_client(app)
+        c.get_received()
+        c.emit("simulate_shot")
+        assert events(c, "shot") == []
+    finally:
+        rt.shutdown()
+
+
+# ---------- CLI ----------
+
+def test_cli_defaults():
+    a = parse_args([])
+    assert (a.mock, a.port, a.host) == (False, 8080, "0.0.0.0")
+    assert str(a.ui_dir) == "ui/dist" and str(a.capture_dir) == "captures"
+    assert a.camera == []
+
+
+def test_cli_cameras():
+    a = parse_args(["--mock", "--camera", "left=0", "--camera", "right=2"])
+    assert a.mock and a.camera == [("left", 0), ("right", 2)]
+    with pytest.raises(SystemExit):
+        parse_args(["--camera", "bad"])
