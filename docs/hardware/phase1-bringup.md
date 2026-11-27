@@ -9,13 +9,17 @@ and fix it before moving on.
 
 - It proves the hardware chain: clap (or a real shot) -> Pico -> camera
   trigger + IR flash train -> a saved picture.
-- **It does not measure anything.** Real captures show NO numbers. The UI goes
-  to "capturing" and then shows **"failed: measurement arrives in phase 2"**.
-  That is expected and means Phase 1 is working.
+- **It does not measure anything.** Real captures show NO numbers. The UI
+  shows "Capturing…" and then, for about 4 seconds,
+  **"Capture failed: measurement arrives in phase 2"**. That is expected and
+  means Phase 1 is working.
 - The Pico only arms when the camera can be triggered. You can see this at
   `http://localhost:8080/healthz`: `"cameras"` is `ok` (armed and ready),
   `trigger-unsupported` (camera found, but trigger mode not working yet; the
   Pico stays disarmed) or `none` (no camera found).
+- The Pico also disarms itself if the computer stops talking to it for 3
+  seconds (server crashed, cable pulled), so the strobe never keeps flashing
+  with nothing recording.
 
 ## 1. Shopping list (Phase 1 only)
 
@@ -24,9 +28,10 @@ Prices are the estimates from section 5.7 of the design spec.
 | Part | Qty | Est. cost |
 |---|---|---|
 | Global-shutter USB camera with external trigger, M12 lens (Arducam B0332 class) | **1** | $50-60 (spec: $150-180 for 3) |
-| 940 nm M12 bandpass filter | 1 | $30-60 for the set of 4 filters in the spec; for phase 1 buy 1 x 940 nm plus 1 x 850 nm |
-| 850 nm M12 bandpass filter (for the comparison test) | 1 | (included above) |
-| 940 nm high-power IR LED + logic-level MOSFET + capacitor + 10 kOhm resistor + current-limiting resistor | 1 set | $30-50 |
+| 940 nm M12 bandpass filter | 1 | $30-60 is the spec's budget for 4 filters; phase 1 needs only this one and the optional 850 nm one below |
+| 850 nm M12 bandpass filter (optional, for the 850 vs 940 nm comparison) | 1 | comes out of the same filter budget as the row above |
+| 850 nm high-power IR LED (optional, for the same comparison: an 850 nm filter blocks the 940 nm flash, so it needs its own 850 nm LED) | 1 | about $5-15 (not in the spec budget) |
+| 940 nm strobe set: high-power IR LED, logic-level MOSFET, capacitor bank, 10 kOhm gate pull-down, 47-100 Ohm gate resistor, LED current-limiting resistor, capacitor charging resistor, fuse or PTC for the 12 V feed | 1 set | $30-50 |
 | Raspberry Pi Pico 2 | 1 | $5-7 |
 | SparkFun SEN-14262 sound detector | 1 | $18 |
 | USB-C dock with PD pass-through and at least 4 USB-A ports | 1 | $30-60 |
@@ -49,18 +54,54 @@ later phases; skip them for now.
 - **A 10 kOhm resistor from the MOSFET gate to GND is required.** The Pico pin
   floats while it resets or boots, and a floating gate can switch the LED on.
   Solder the resistor on before connecting the LED supply.
+- **Put a 47-100 Ohm resistor in series between GP17 and the MOSFET gate**
+  (the 10 kOhm pull-down goes from the gate side of it to GND). It limits the
+  current spike into the gate and damps ringing.
+- **Common ground.** The 12 V PD trigger board's GND must be connected to the
+  Pico's GND, or the gate signal has no reference and the MOSFET may not
+  switch (or may half-switch and overheat). Join all the grounds at one point,
+  the MOSFET source ("star ground"): PD board GND, Pico GND, and the camera
+  trigger ground.
 - Use a **logic-level** MOSFET (it must switch fully on at 3.3 V gate voltage).
 - Put the **capacitor close to the LEDs**, across their supply.
 - **Never power the LEDs without current limiting** (a resistor or a proper
   constant-current driver sized for your LED). Check the LED datasheet for its
   pulse current limit.
+- **Make it safe even if the gate gets stuck on.** The firmware limits each
+  flash to microseconds, but a wiring fault, a dead MOSFET or a floating gate
+  can leave the LED switched on continuously. So:
+  - charge the capacitor bank through a **charging resistor** sized so the
+    steady DC current (12 V through charging resistor + LED + LED resistor)
+    stays at or below the LED's **continuous** current rating (not its pulse
+    rating). The short flashes come from the capacitor, not straight from
+    12 V;
+  - put a **fuse or PTC** on the 12 V feed.
+  Then a stuck-on gate cannot burn out the LED or cook a resistor inside the
+  printed case.
 - Power the strobe only from the 12 V PD trigger board, never from the Pico.
 - **Camera trigger voltage:** the Pico outputs 3.3 V. Look up the camera's
   trigger input in its datasheet. If it is not 3.3 V compatible, put a level
   shifter or optocoupler between GP16 and the camera. This is an open question
   until you read the datasheet; do not connect GP16 until you have checked.
-- IR light is invisible but can still hurt eyes at close range. Do not stare
-  into the LED while it flashes.
+- **Eye safety.** 940 nm light is invisible: you get no glare warning and no
+  blink reflex, but it can still hurt your eyes at close range. Never look
+  into the LED during `test_fire`, the self-test, or the camera trigger check.
+  Keep it pointed away from people (at a wall or the hitting area). To check
+  that it fires, look at it through a phone camera (most phone cameras show
+  IR as a purple/white flash), not with your eyes.
+
+### First power-up of the strobe
+
+Do this once, before the LED ever sees 12 V:
+
+1. With **12 V disconnected**, measure the MOSFET gate voltage to GND with a
+   multimeter in three states: Pico unplugged; Pico plugged in while holding
+   BOOTSEL (bootloader); Pico running the firmware. **It must read 0 V in all
+   three.** If not, fix the pull-down/wiring first.
+2. For the first time with 12 V, use a current-limited bench supply (set to a
+   low current) or replace the LED with a dummy load (a power resistor), not
+   the LED itself. Fire a few `test_fire` shots and check nothing gets warm.
+3. Only then connect the LED, with the fuse/PTC and charging resistor in place.
 
 ## 3. Wiring
 
@@ -70,14 +111,16 @@ Pins come from `firmware/pico/main.py`.
 |---|---|---|
 | GP15 | SEN-14262 GATE output | Sound trigger input (pull-down) |
 | GP16 | Camera trigger input | Check voltage level (section 2). A pull-down to GND on this line is recommended |
-| GP17 | MOSFET gate | **10 kOhm to GND required** |
+| GP17 | MOSFET gate | Through a **47-100 Ohm series resistor**; **10 kOhm gate to GND required** |
 | GP18 | (nothing in phase 1) | CAM3 trigger, held low |
 | GP19 | (nothing in phase 1) | Spare club-trigger input |
-| 3V3 / GND | SEN-14262 VCC / GND | Share GND with the MOSFET source and the camera trigger ground |
+| 3V3 / GND | SEN-14262 VCC / GND | Pico GND goes to the star ground at the MOSFET source (with the PD board GND and camera trigger ground) |
 
-Strobe circuit: 12 V from the PD trigger board -> LED + current-limiting
-resistor -> MOSFET drain; MOSFET source -> GND; capacitor across the 12 V
-supply right next to the LED.
+Strobe circuit: 12 V from the PD trigger board -> fuse/PTC -> charging
+resistor -> capacitor bank (right next to the LED, other side to GND) -> LED +
+current-limiting resistor -> MOSFET drain; MOSFET source -> star ground, where
+the PD board GND and the Pico GND also join. GP17 -> 47-100 Ohm -> gate;
+10 kOhm gate -> GND.
 
 Power: charger port 1 -> USB-C dock -> Ally. Charger port 2 -> PD trigger
 board (set to 12 V) -> strobe.
@@ -98,6 +141,14 @@ board (set to 12 V) -> strobe.
 Success: `uv run pytest -q` and (in `ui`) `npm test` pass.
 
 ## 5. Order of work
+
+**Before running `deploy.py`, the self-test or the camera trigger check, stop
+the dock agent and the server:** right-click the tray icon and choose
+**Quit** (and close any `python -m diylm.server` window). On Windows a serial
+port and a camera can only be opened by one program at a time, so these
+scripts fail while the backend holds them. "Pause auto-start" is not enough:
+it only stops the agent from starting a new backend, it does not stop one
+that is already running.
 
 ### 5a. Pico self-test (no camera needed)
 
@@ -180,10 +231,15 @@ This step is yours to do on the real hardware.
    For auto-start at logon, register it the same way:
    `powershell -File scripts/windows/install_autostart.ps1 -ServerArg "--trigger-method","manual"`.
 2. With the system armed, clap near the sound sensor.
-3. A folder `captures/<session>/0001/` should appear containing `cam1.png`
+3. A folder `captures/<session>/<NNNN>/` should appear containing `cam1.png`
    (showing the flash train) and `meta.json` with 4 `flash_us` entries.
-4. The UI shows capturing, then **"failed: measurement arrives in phase 2"**.
-   That is the expected end of Phase 1.
+   `<NNNN>` is the Pico's shot number, which restarts at 1 only when the Pico
+   boots. It is `0001` only if the Pico was power-cycled (unplugged and
+   plugged back in) since the self-test or trigger check; otherwise it
+   continues counting from their test shots (for example `0024`).
+4. The UI shows "Capturing…", then for about 4 seconds
+   **"Capture failed: measurement arrives in phase 2"**. That is the expected
+   end of Phase 1.
 
 ## 7. Results (fill in)
 
