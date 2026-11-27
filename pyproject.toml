@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diylm"
+version = "0.1.0"
+description = "DIY camera-based golf launch monitor, built on OpenFlight"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "AGPL-3.0-or-later" }
+dependencies = [
+    "flask>=3.1",
+    "flask-socketio>=5.6",
+    "pyserial>=3.5",
+    "numpy>=1.26",
+    "opencv-python>=4.10",
+    "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+agent = [
+    "pystray>=0.19",
+    "pillow>=10",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-timeout",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 20

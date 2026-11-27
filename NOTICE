@@ -1,0 +1,16 @@
+DIY Lunch Monitor (diylm)
+Copyright (C) the diylm contributors.
+Licensed under the GNU Affero General Public License v3.0 or later
+(AGPL-3.0-or-later). See LICENSE.
+
+This project reuses code from OpenFlight:
+
+  Project:  OpenFlight
+  URL:      https://github.com/open-flight/openflight
+  License:  AGPL-3.0 (see LICENSE)
+  Commit:   bc936c1c3b97c617a88465d329f8635face438f3 (the baseline this
+            repository copies from)
+
+Each copied file carries a header naming its source commit. The copied paths
+and the source commit for each are listed per file in this NOTICE as they are
+added in later tasks.
