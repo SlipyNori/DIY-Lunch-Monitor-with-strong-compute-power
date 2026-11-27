@@ -14,3 +14,10 @@ This project reuses code from OpenFlight:
 Each copied file carries a header naming its source commit. The copied paths
 and the source commit for each are listed per file in this NOTICE as they are
 added in later tasks.
+
+Copied paths (all at bc936c1c3b97c617a88465d329f8635face438f3):
+  src/diylm/openflight/{__init__,launch_monitor,ballistics,session_logger}.py
+  src/diylm/openflight/readings.py   (SpeedReading and Direction from ops243.py)
+  src/diylm/openflight/clubs/{__init__,types,physics}.py
+  src/diylm/shots.py                 (shot_to_dict from server.py)
+  tests/openflight/test_{ballistics,launch_monitor,session_logger}.py
