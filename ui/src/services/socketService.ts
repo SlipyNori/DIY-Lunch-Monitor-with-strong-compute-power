@@ -14,6 +14,7 @@ import type { DebugReading, RadarConfig, DebugShotLog, SimShotInfo, SimStatus } 
 import type { PowerStatus } from '../types/power';
 import { getServerOrigin } from '../utils/serverOrigin';
 import { handleShotMessage, handleShotUpdate, type ShotMessage, type ShotUpdateMessage } from './handleShotMessage';
+import { handleShotProcessing, type ShotProcessingMessage } from './handleShotProcessing';
 import { ingestSessionClub } from './sessionClubSync';
 import { remainingShotsAfterClear } from './sessionClear';
 import { useProfileStore } from '../stores/useProfileStore';
@@ -61,13 +62,8 @@ class SocketService {
       useShotStore.getState().finishShotProcessing();
     });
 
-    this.socket.on('shot_processing', (data: { state: 'capturing' | 'calculating' | 'failed' }) => {
-      const shotStore = useShotStore.getState();
-      if (data.state === 'failed') {
-        shotStore.finishShotProcessing();
-      } else {
-        shotStore.startShotProcessing(data.state);
-      }
+    this.socket.on('shot_processing', (data: ShotProcessingMessage) => {
+      handleShotProcessing(data);
     });
 
     this.socket.on('shot', (data: ShotMessage) => {

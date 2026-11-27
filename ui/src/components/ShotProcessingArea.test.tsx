@@ -26,7 +26,8 @@ describe('ShotProcessingArea', () => {
     );
 
     expect(html).toContain('Impact detected');
-    expect(html).toContain('Capturing radar data…');
+    expect(html).toContain('Capturing…');
+    expect(html).not.toContain('radar');
     expect(html).toContain('Previous metrics');
   });
 

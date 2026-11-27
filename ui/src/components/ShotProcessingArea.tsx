@@ -5,6 +5,9 @@ import './ShotProcessingArea.css';
 
 interface ShotProcessingAreaProps {
   phase: ShotProcessingPhase | null;
+  /** The last capture failed (transient; the store clears it). */
+  failed?: boolean;
+  failureDetail?: string | null;
   children: ReactNode;
 }
 
@@ -14,8 +17,23 @@ const ENRICHMENT_DETAILS: Partial<Record<ShotProcessingPhase, string>> = {
   hardware_enrichment: 'Receiving IWR radar dump and processing camera capture…',
 };
 
-export function ShotProcessingArea({ phase, children }: ShotProcessingAreaProps) {
+export function ShotProcessingArea({ phase, failed = false, failureDetail = null, children }: ShotProcessingAreaProps) {
   const enrichmentDetail = phase ? ENRICHMENT_DETAILS[phase] : undefined;
+
+  if (!phase && failed) {
+    return (
+      <>
+        <div className="shot-processing-overlay shot-processing-overlay--failed">
+          <div className="shot-processing-card shot-processing-card--failed" role="alert">
+            <strong className="shot-processing-failure">
+              {failureDetail ? `Capture failed: ${failureDetail}` : 'Capture failed'}
+            </strong>
+          </div>
+        </div>
+        {children}
+      </>
+    );
+  }
 
   if (enrichmentDetail) {
     return (
@@ -36,7 +54,7 @@ export function ShotProcessingArea({ phase, children }: ShotProcessingAreaProps)
             <ProgressIndicator
               variant="dialog"
               title={phase === 'capturing' ? 'Impact detected' : 'Shot captured'}
-              detail={phase === 'capturing' ? 'Capturing radar data…' : 'Calculating metrics…'}
+              detail={phase === 'capturing' ? 'Capturing…' : 'Calculating metrics…'}
             />
           </div>
         </div>

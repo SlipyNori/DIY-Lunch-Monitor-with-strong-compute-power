@@ -16,6 +16,8 @@ describe('useShotStore processing lifecycle', () => {
       isNewShot: false,
       shotProcessingPhase: null,
       shotProcessingShotTimestamp: null,
+      shotProcessingFailed: false,
+      shotProcessingDetail: null,
       shotVersion: 0,
     });
   });

@@ -55,12 +55,22 @@ function AppContent() {
       serverClub: state.serverClub,
     }))
   );
-  const { latestShot, shots, isNewShot, shotProcessingPhase, shotVersion } = useShotStore(
+  const {
+    latestShot,
+    shots,
+    isNewShot,
+    shotProcessingPhase,
+    shotProcessingFailed,
+    shotProcessingDetail,
+    shotVersion,
+  } = useShotStore(
     useShallow((state) => ({
       latestShot: state.latestShot,
       shots: state.shots,
       isNewShot: state.isNewShot,
       shotProcessingPhase: state.shotProcessingPhase,
+      shotProcessingFailed: state.shotProcessingFailed,
+      shotProcessingDetail: state.shotProcessingDetail,
       shotVersion: state.shotVersion,
     }))
   );
@@ -314,7 +324,11 @@ function AppContent() {
       <main className="panel-app__main">
         {currentView === 'live' && (
           <>
-            <ShotProcessingArea phase={shotProcessingPhase}>
+            <ShotProcessingArea
+              phase={shotProcessingPhase}
+              failed={shotProcessingFailed}
+              failureDetail={shotProcessingDetail}
+            >
               <LivePanel
                 key={shotVersion}
                 shot={profileLatestShot}
