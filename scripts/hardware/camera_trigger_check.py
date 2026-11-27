@@ -61,6 +61,32 @@ def summarize(method: str, results: List[ShotResult]) -> dict:
     }
 
 
+class NoDarkReference(Exception):
+    pass
+
+
+def frame_counts(host_time: float, t_fire: float) -> bool:
+    """A frame counts for a shot only if captured after test_fire was sent
+    and within FRAME_WINDOW_S of it (excludes stale free-running frames)."""
+    return t_fire <= host_time <= t_fire + FRAME_WINDOW_S
+
+
+def capture_dark(cam, attempts: int = 5, timeout_s: float = 1.0) -> np.ndarray:
+    """Free-run no-flash reference frame; call BEFORE enabling trigger mode."""
+    cam.flush()
+    for _ in range(attempts):
+        f = cam.grab(timeout_s)
+        if f is not None:
+            return validate_dark(f.image)
+    raise NoDarkReference("no dark reference")
+
+
+def validate_dark(image) -> np.ndarray:
+    if image is None or getattr(image, "size", 0) == 0:
+        raise NoDarkReference("no dark reference")
+    return image
+
+
 def passes_gate(report: dict) -> bool:
     return report["missed"] == 0 and report["flash_visible_ratio"] >= 0.95
 
@@ -146,6 +172,8 @@ def run_shots(cam, link, events, dark_frame) -> List[ShotResult]:
     for n in range(SHOTS):
         while not events.empty():
             events.get_nowait()
+        cam.flush()
+        t_fire = time.monotonic()
         link.send({"c": "test_fire"})
         shot_rx = None
         try:
@@ -158,10 +186,10 @@ def run_shots(cam, link, events, dark_frame) -> List[ShotResult]:
             pass
         frame = None
         if shot_rx is not None:
-            deadline = shot_rx + FRAME_WINDOW_S
+            deadline = t_fire + FRAME_WINDOW_S
             while time.monotonic() < deadline:
                 f = cam.grab(max(deadline - time.monotonic(), 0.01))
-                if f is not None and f.host_time >= shot_rx - FRAME_WINDOW_S:
+                if f is not None and frame_counts(f.host_time, t_fire):
                     frame = f
                     break
         if frame is None:
@@ -212,6 +240,12 @@ def main(argv=None) -> int:
                 cam.open()
                 cam.set_exposure_us(args.exposure_us)
                 try:
+                    dark_img = capture_dark(cam)  # free-run, before trigger mode
+                except NoDarkReference as exc:
+                    print(f"FAIL: {exc}")
+                    reports.append({"method": method.name, "error": str(exc)})
+                    return _write(args.out, reports)
+                try:
                     method.enable(cam)
                 except Exception as exc:  # noqa: BLE001
                     print(f"  enable failed: {exc}")
@@ -220,9 +254,7 @@ def main(argv=None) -> int:
                 link.send({"c": "config"})
                 link.send({"c": "arm"})
                 drain(cam, 1.0)
-                # No-flash reference: free-run frame if any, else dimmest we can get.
-                dark = cam.grab(1.0)
-                dark_img = dark.image if dark is not None else np.zeros((1, 1), np.uint8)
+                cam.flush()
                 results = run_shots(cam, link, events, dark_img)
                 link.send({"c": "disarm"})
                 rep = summarize(method.name, results)
@@ -235,15 +267,21 @@ def main(argv=None) -> int:
     finally:
         link.close()
 
+    return _write(args.out, reports)
+
+
+def _write(out_path: str, reports: list) -> int:
     if not reports:
         print("FAIL: no method could be tried")
         return 1
-    best = max(reports, key=lambda r: (passes_gate(r), r["frames_received"]))
-    out = Path(args.out)
+    scored = [r for r in reports if "error" not in r]
+    best = (max(scored, key=lambda r: (passes_gate(r), r["frames_received"]))
+            if scored else reports[0])
+    out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(best, indent=2))
     print(f"wrote {out}")
-    return 0 if passes_gate(best) else 1
+    return 0 if "error" not in best and passes_gate(best) else 1
 
 
 if __name__ == "__main__":

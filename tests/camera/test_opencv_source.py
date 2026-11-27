@@ -116,3 +116,82 @@ def test_set_triggered_unsupported_until_method_found(caps):
             cam.set_triggered(True)
     finally:
         cam.close()
+
+
+def test_close_with_blocked_read_defers_release(monkeypatch):
+    import threading
+    import time
+
+    gate = threading.Event()
+
+    class BlockingCap(FakeCap):
+        def read(self):
+            gate.wait(10)
+            return False, None
+
+    made = []
+
+    def make(*a, **k):
+        c = BlockingCap()
+        made.append(c)
+        return c
+
+    monkeypatch.setattr(opencv_source.cv2, "VideoCapture", make)
+    monkeypatch.setattr(opencv_source, "READER_JOIN_TIMEOUT_S", 0.2, raising=False)
+    cam = OpenCvCamera("c", 0)
+    cam.open()
+    t = time.monotonic()
+    cam.close()
+    assert time.monotonic() - t < 3
+    assert made[0].released == 0
+    cam.close()  # idempotent
+    with pytest.raises(CameraDisconnected):
+        cam.grab(0.1)
+    gate.set()
+    for _ in range(100):
+        if made[0].released:
+            break
+        time.sleep(0.02)
+    assert made[0].released == 1
+
+
+def test_reader_records_any_exception(monkeypatch):
+    class Boom(FakeCap):
+        def read(self):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(opencv_source.cv2, "VideoCapture", lambda *a, **k: Boom())
+    cam = OpenCvCamera("c", 0)
+    cam.open()
+    try:
+        with pytest.raises(CameraDisconnected):
+            for _ in range(50):
+                cam.grab(0.2)
+    finally:
+        cam.close()
+
+
+def test_flush_drops_queued_frame(monkeypatch):
+    import threading
+    import time
+
+    gate = threading.Event()
+
+    class OneFrame(FakeCap):
+        def read(self):
+            if self.n:
+                gate.wait(5)
+                return False, None
+            self.n += 1
+            return True, np.zeros((2, 2), np.uint8)
+
+    monkeypatch.setattr(opencv_source.cv2, "VideoCapture", lambda *a, **k: OneFrame())
+    cam = OpenCvCamera("c", 0)
+    cam.open()
+    try:
+        time.sleep(0.1)  # frame is now sitting in the slot
+        cam.flush()
+        assert cam.grab(0.1) is None  # stale frame gone, reader blocked
+    finally:
+        gate.set()
+        cam.close()

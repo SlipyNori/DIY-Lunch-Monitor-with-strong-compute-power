@@ -36,3 +36,10 @@ def test_fail_on_grab_raises_disconnected():
 def test_both_satisfy_protocol():
     assert isinstance(FakeCamera("a"), CameraSource)
     assert isinstance(OpenCvCamera("b", 0), CameraSource)
+
+
+def test_fake_flush_drops_queued():
+    cam = FakeCamera("c")
+    cam.inject(np.zeros((2, 2), np.uint8))
+    cam.flush()
+    assert cam.grab(0.05) is None

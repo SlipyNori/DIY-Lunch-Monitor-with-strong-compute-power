@@ -12,6 +12,66 @@ from diylm.camera.base import CameraDisconnected, Frame, TriggerUnsupported
 
 log = logging.getLogger(__name__)
 
+READER_JOIN_TIMEOUT_S = 2.0
+
+
+class _Session:
+    """State of one open capture. The cap is released exactly once, and only
+    after the reader thread has left ``read()``."""
+
+    def __init__(self, name, cap):
+        self.name = name
+        self.cap = cap
+        self.stop = threading.Event()
+        self.q: "queue.Queue" = queue.Queue(maxsize=1)
+        self.lock = threading.Lock()
+        self.exited = False
+        self.orphaned = False
+        self.released = False
+        self.error: Optional[BaseException] = None
+        self.thread: Optional[threading.Thread] = None
+
+    def release_once(self) -> None:
+        with self.lock:
+            if self.released:
+                return
+            self.released = True
+        try:
+            self.cap.release()
+        except Exception:  # noqa: BLE001
+            log.debug("release failed", exc_info=True)
+
+    def put_latest(self, item) -> None:
+        while True:
+            try:
+                self.q.put_nowait(item)
+                return
+            except queue.Full:
+                try:
+                    self.q.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def run(self) -> None:
+        try:
+            while not self.stop.is_set():
+                ok, image = self.cap.read()
+                if self.stop.is_set():
+                    return
+                if not ok or image is None:
+                    self.error = CameraDisconnected(f"{self.name}: read failed")
+                    return
+                self.put_latest((image, time.monotonic()))
+        except Exception as exc:  # noqa: BLE001 - any failure means the camera is unusable
+            if not self.stop.is_set():
+                self.error = exc
+        finally:
+            with self.lock:
+                self.exited = True
+                orphaned = self.orphaned
+            if orphaned:  # close() gave up waiting; we release now that read() returned
+                self.release_once()
+
 
 class OpenCvCamera:
     """``read()`` has no timeout, so a reader thread keeps the latest frame in a
@@ -23,67 +83,58 @@ class OpenCvCamera:
         if backend is None:
             backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
         self.backend = backend
-        self._cap = None
-        self._thread: Optional[threading.Thread] = None
-        self._stop = threading.Event()
-        self._q: "queue.Queue" = queue.Queue(maxsize=1)
-        self._error: Optional[BaseException] = None
+        self._s: Optional[_Session] = None
         self._index = 0
 
+    @property
+    def _cap(self):
+        return self._s.cap if self._s is not None else None
+
+    @property
+    def _thread(self):
+        return self._s.thread if self._s is not None else None
+
     def open(self) -> None:
-        if self._cap is not None:
+        if self._s is not None:
             return
         cap = cv2.VideoCapture(self.device_index, self.backend)
         if not cap.isOpened():
             cap.release()
             raise CameraDisconnected(f"{self.name}: cannot open device {self.device_index}")
-        self._cap = cap
-        self._stop.clear()
-        self._error = None
-        self._q = queue.Queue(maxsize=1)
-        self._thread = threading.Thread(target=self._read_loop, args=(cap, self._q),
-                                        name=f"cam-{self.name}", daemon=True)
-        self._thread.start()
-
-    def _put_latest(self, q, item) -> None:
-        while True:
-            try:
-                q.put_nowait(item)
-                return
-            except queue.Full:
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    pass
-
-    def _read_loop(self, cap, q) -> None:
-        while not self._stop.is_set():
-            try:
-                ok, image = cap.read()
-            except Exception as exc:  # noqa: BLE001
-                ok, image = False, None
-                self._error = exc
-            if self._stop.is_set():
-                return
-            if not ok or image is None:
-                if self._error is None:
-                    self._error = CameraDisconnected(f"{self.name}: read failed")
-                return
-            self._put_latest(q, (image, time.monotonic()))
+        s = _Session(self.name, cap)
+        s.thread = threading.Thread(target=s.run, name=f"cam-{self.name}", daemon=True)
+        self._s = s
+        s.thread.start()
 
     def close(self) -> None:
-        self._stop.set()
-        t, self._thread = self._thread, None
-        cap, self._cap = self._cap, None
+        s, self._s = self._s, None
+        if s is None:
+            return
+        s.stop.set()
+        t = s.thread
         if t is not None and t is not threading.current_thread():
-            t.join(timeout=2)
-        if cap is not None:
+            t.join(timeout=READER_JOIN_TIMEOUT_S)
+        with s.lock:
+            exited = s.exited or t is None
+            if not exited:
+                s.orphaned = True
+        if exited:
+            s.release_once()
+        else:
+            log.warning("%s: reader still blocked in read(); release deferred to it", self.name)
+
+    def flush(self) -> None:
+        s = self._s
+        if s is None:
+            return
+        while True:
             try:
-                cap.release()
-            except Exception:  # noqa: BLE001
-                log.debug("release failed", exc_info=True)
+                s.q.get_nowait()
+            except queue.Empty:
+                return
 
     def set_triggered(self, enabled: bool) -> None:
+        self.flush()
         raise TriggerUnsupported(
             "no trigger-enable method confirmed yet; run "
             "scripts/hardware/camera_trigger_check.py (see docs/hardware/phase1-bringup.md)")
@@ -96,13 +147,14 @@ class OpenCvCamera:
             log.warning("%s: exposure set to %d us was not accepted", self.name, us)
 
     def grab(self, timeout_s: float) -> Optional[Frame]:
-        if self._cap is None:
+        s = self._s
+        if s is None:
             raise CameraDisconnected(self.name)
         try:
-            image, host_time = self._q.get(timeout=max(timeout_s, 0))
+            image, host_time = s.q.get(timeout=max(timeout_s, 0))
         except queue.Empty:
-            if self._error is not None:
-                raise CameraDisconnected(self.name) from self._error
+            if s.error is not None:
+                raise CameraDisconnected(self.name) from s.error
             return None
         self._index += 1
         return Frame(image=image, host_time=host_time, index=self._index)

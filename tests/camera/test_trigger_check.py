@@ -91,3 +91,28 @@ def test_opencv_prop_reports_set_result():
 def test_select_methods():
     assert [m.name for m in tc.select_methods("manual")] == ["manual"]
     assert [m.name for m in tc.select_methods("auto")][-1] != "manual"
+
+
+def test_frame_counts_window():
+    assert tc.frame_counts(10.0, 10.0)
+    assert tc.frame_counts(10.2, 10.0)
+    assert not tc.frame_counts(9.99, 10.0)  # stale, before test_fire
+    assert not tc.frame_counts(10.21, 10.0)
+
+
+def test_validate_dark():
+    img = np.zeros((2, 2), np.uint8)
+    assert tc.validate_dark(img) is img
+    for bad in (None, np.zeros((0,), np.uint8)):
+        with pytest.raises(tc.NoDarkReference, match="no dark reference"):
+            tc.validate_dark(bad)
+
+
+def test_capture_dark_uses_fake_camera_and_fails_when_empty():
+    from diylm.camera.fake import FakeCamera
+    cam = FakeCamera("c")
+    with pytest.raises(tc.NoDarkReference, match="no dark reference"):
+        tc.capture_dark(cam, attempts=2, timeout_s=0.05)
+    import threading
+    threading.Timer(0.05, cam.inject, [np.full((2, 2), 3, np.uint8)]).start()
+    assert int(tc.capture_dark(cam)[0, 0]) == 3

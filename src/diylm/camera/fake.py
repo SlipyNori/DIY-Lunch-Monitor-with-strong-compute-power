@@ -36,6 +36,13 @@ class FakeCamera:
     def inject(self, frame_image: np.ndarray) -> None:
         self._q.put(frame_image)
 
+    def flush(self) -> None:
+        while True:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                return
+
     def fail_on_grab(self, exc: BaseException) -> None:
         self._fail = exc
 
