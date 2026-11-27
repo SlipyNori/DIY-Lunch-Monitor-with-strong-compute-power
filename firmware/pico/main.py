@@ -16,6 +16,12 @@ Pins
     GP19  spare club-trigger input (pull-down), unused in phase 1
     LED   on while armed
 
+Hardware requirement: an external pull-down resistor (10 kOhm) from the
+MOSFET gate / GP17 to GND is REQUIRED. GP17 floats while the RP2350 is in
+reset, in the bootloader, before main.py starts and after it stops, and the
+firmware cannot hold the gate low in those states. (A pull-down on the camera
+trigger line GP16 is recommended for the same reason.)
+
 Protocol (newline-delimited JSON, see protocol.py)
     commands: ping, arm, disarm, config, test_fire
     events:   hello, armed, disarmed, cfg, err, shot
@@ -47,6 +53,11 @@ Safety (in addition to strobe.validate's caps)
       machine is stopped, so one trigger can never exceed 8 x 50 = 400 us.
     * The state machines are reloaded ("primed") only after the lockout has
       expired, so even a spurious IRQ inside the lockout cannot flash.
+    * Shutdown (Ctrl-C from mpremote, fatal error) drives GP17 and GP16 low as
+      plain GPIO before anything else.
+    * The hard IRQ does no I/O and no scheduling: the shot event is sent from
+      the main loop, and every prime re-registers the GP15 IRQ, so a handler
+      that MicroPython disabled after an IRQ error comes back on the next shot.
 """
 import select
 import sys
@@ -85,21 +96,30 @@ class Controller:
 
     Optional hooks (the Pico glue uses them; tests may leave them out):
     prime(cfg)            load the hardware for the next shot.
-    defer(fn, arg)        run fn(arg) later, outside the IRQ (micropython.schedule).
+    deferred=True         do not send the shot event from the trigger path; poll()
+                          (main loop) sends it. The Pico uses this so the hard IRQ
+                          never builds or writes anything.
     diff_us(a, b) -> int  a - b on the clock_us scale (time.ticks_diff).
     led(bool)             armed indicator.
 
     ``on_sound_edge`` runs inside a hard IRQ on the Pico, so the trigger path
     (``_trigger``) must not allocate: it only compares ints, calls ``fire`` and
     stores references. The event is built later in ``_flush``.
+
+    IRQ/main-loop invariant: while ``_last`` is not None the hardware is
+    unprimed (every successful fire unprimes it, and ``prime`` is only called
+    once ``_last`` is None), so no IRQ can succeed in that state. Code that
+    checks the lockout therefore reads ``_last`` BEFORE the clock: an IRQ that
+    lands after that read sees primed hardware only if ``_last`` was None, and
+    then the newer ``_last`` it writes is never mistaken for an expired one.
     """
 
-    def __init__(self, clock_us, fire, send, prime=None, defer=None, diff_us=None, led=None):
+    def __init__(self, clock_us, fire, send, prime=None, deferred=False, diff_us=None, led=None):
         self.clock_us = clock_us
         self.fire = fire
         self.send = send
         self._prime = prime
-        self._defer = defer
+        self._deferred = deferred
         self._diff = diff_us if diff_us is not None else _sub
         self._led = led
         self.cfg = strobe.validate({})
@@ -115,7 +135,6 @@ class Controller:
         self._pend_id = 0
         self._pend_src = SRC_SOUND
         self._pend_cfg = self.cfg
-        self._flush_cb = self._flush   # bound once, outside the IRQ
 
     # --- host-facing -------------------------------------------------------
 
@@ -149,8 +168,13 @@ class Controller:
             self._err("unknown command: %s" % (c,))
 
     def poll(self):
-        """Call often from the main loop: expires the lockout, then re-primes."""
-        self._locked(self.clock_us())
+        """Call often from the main loop: sends a pending shot, expires the lockout
+        (also guarding against tick-counter wrap aliasing), then re-primes."""
+        self._flush()
+        last = self._last          # read _last before the clock (see class docstring)
+        now = self.clock_us()
+        if last is not None and not self._in_lockout(last, now):
+            self._last = None      # safe: hardware is unprimed while _last is set
         if self._need_prime and self._last is None:
             self._need_prime = False
             if self._prime is not None:
@@ -166,15 +190,18 @@ class Controller:
     def on_test_fire(self):
         """Bench test: fires even while disarmed, but never inside the lockout."""
         self.poll()
-        if not self._trigger(SRC_TEST):
+        if self._trigger(SRC_TEST):
+            self._flush()
+        else:
             if self._last is not None:
                 self._err("test_fire ignored: in lockout")
             else:
                 self._err("test_fire ignored: strobe not ready")
 
     def _trigger(self, src):
+        last = self._last          # before the clock: see class docstring
         now = self.clock_us()
-        if self._locked(now) or self._pend is not None:
+        if (last is not None and self._in_lockout(last, now)) or self._pend is not None:
             return False
         cfg = self.cfg
         res = self.fire(cfg)
@@ -187,23 +214,15 @@ class Controller:
         self._pend_src = src
         self._pend_cfg = cfg
         self._pend = res
-        if self._defer is None:
-            self._flush_cb(0)
-        else:
-            self._defer(self._flush_cb, 0)
+        if not self._deferred:
+            self._flush()
         return True
 
-    def _locked(self, now):
-        last = self._last
-        if last is None:
-            return False
+    def _in_lockout(self, last, now):
         d = self._diff(now, last)
-        if 0 <= d < self.lockout_us:
-            return True
-        self._last = None          # expired (or tick counter wrapped): forget it
-        return False
+        return 0 <= d < self.lockout_us   # negative = tick counter wrapped: expired
 
-    def _flush(self, _arg):
+    def _flush(self):
         res = self._pend
         if res is None:
             return
@@ -392,7 +411,11 @@ class Hardware:
         self._irq_cb = self._on_irq
 
     def prime(self, cfg):
-        """Stop both SMs, reload their programs and FIFOs for one shot of ``cfg``."""
+        """Stop both SMs, reload their programs and FIFOs for one shot of ``cfg``.
+
+        Normal context only. Also re-registers the GP15 IRQ (if attached), in
+        case MicroPython disabled the handler after an exception inside it.
+        """
         self._ready = False
         words = strobe_words(cfg)
         if len(words) > 8:
@@ -406,13 +429,24 @@ class Hardware:
         self._flash = [0] * len(self._offs)
         self._ret = [0, self._flash]
         self._cfg = cfg
+        if self._edge is not None:
+            self._register_irq()
         self._ready = True
 
     def fire(self, cfg):
-        """Start the primed SMs. Hard-IRQ safe: no allocation, ints stay below 2**30."""
-        if not self._ready or cfg is not self._cfg:
+        """Start the primed SMs. Hard-IRQ safe: no allocation, ints stay below 2**30.
+
+        Called from the GP15 hard IRQ and from the main loop (test_fire). The
+        ready check and its clearing happen with IRQs disabled, so the two can
+        never both claim one primed shot.
+        """
+        state = machine.disable_irq()
+        ok = self._ready and cfg is self._cfg
+        if ok:
+            self._ready = False
+        machine.enable_irq(state)
+        if not ok:
             return None
-        self._ready = False
         t = time.ticks_us()
         machine.mem32[_PIO0_CTRL_SET] = _START
         trig = time.ticks_add(t, CAM_LEAD_US)
@@ -431,20 +465,30 @@ class Hardware:
 
     def attach(self, on_edge):
         self._edge = on_edge
+        self._register_irq()
+
+    def _register_irq(self):
         self._pin_sound.irq(handler=self._irq_cb, trigger=machine.Pin.IRQ_RISING, hard=True)
 
     def _on_irq(self, _pin):
         self._edge()
 
     def shutdown(self):
-        self._ready = False
-        self._pin_sound.irq(handler=None)
-        self._sm_strobe.active(0)
-        self._sm_cam.active(0)
-        Pin = machine.Pin
-        Pin(17, Pin.OUT, value=0)       # back to plain GPIO, low
-        Pin(16, Pin.OUT, value=0)
-        self._led.value(0)
+        """Leave every output low. The gate goes low FIRST: an SM stopped
+        mid-pulse would otherwise hold GP17 high, and a second Ctrl-C between
+        the steps must not leave it there."""
+        micropython.kbd_intr(-1)        # no KeyboardInterrupt while we make safe
+        try:
+            Pin = machine.Pin
+            Pin(17, Pin.OUT, value=0)   # strobe gate: back to plain GPIO, low
+            Pin(16, Pin.OUT, value=0)   # camera trigger
+            self._ready = False
+            self._pin_sound.irq(handler=None)
+            self._sm_strobe.active(0)
+            self._sm_cam.active(0)
+            self._led.value(0)
+        finally:
+            micropython.kbd_intr(3)     # Ctrl-C works again (mpremote needs it)
 
 
 def _write(msg):
@@ -455,7 +499,7 @@ def run():
     micropython.alloc_emergency_exception_buf(128)
     hw = Hardware()
     ctl = Controller(clock_us=time.ticks_us, fire=hw.fire, send=_write, prime=hw.prime,
-                     defer=micropython.schedule, diff_us=time.ticks_diff, led=hw.led)
+                     deferred=True, diff_us=time.ticks_diff, led=hw.led)
     poller = select.poll()
     poller.register(sys.stdin, select.POLLIN)
     lines = LineBuffer()
@@ -471,8 +515,8 @@ def run():
                         if msg is not None:
                             ctl.handle_command(msg)
                     n += 1
-                ctl.poll()
-            except Exception as e:  # incl. ones raised by scheduled _flush: report, keep serving
+                ctl.poll()             # also sends the event of a shot fired by the IRQ
+            except Exception as e:  # report, keep serving
                 _write({"t": "err", "msg": "firmware error: %s" % (e,)})
     finally:  # KeyboardInterrupt (mpremote) or a fatal error: leave every output low
         hw.shutdown()

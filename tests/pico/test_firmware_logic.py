@@ -168,14 +168,95 @@ def test_fire_refusal_is_not_a_shot():
     assert not shots(sent)
 
 
-def test_deferred_send_runs_only_when_scheduled():
-    t = [0]; sent = []; queue = []
+def test_deferred_mode_poll_sends_the_shot_without_schedule():
+    # On the Pico the hard IRQ only fires; the main loop's poll() sends the event.
+    t = [0]; sent = []
     c = Controller(clock_us=lambda: t[0], fire=lambda cfg: (t[0], [t[0] + o for o in schedule(cfg)]),
-                   send=sent.append, defer=lambda fn, arg: queue.append((fn, arg)))
+                   send=sent.append, deferred=True)
     c.start(); c.handle_command({"c": "arm"}); c.on_sound_edge()
-    assert not shots(sent) and len(queue) == 1
-    fn, arg = queue.pop(); fn(arg)
-    assert len(shots(sent)) == 1
+    assert not shots(sent)
+    t[0] += 1000; c.poll()
+    assert [s["id"] for s in shots(sent)] == [1]
+    c.poll()
+    assert len(shots(sent)) == 1                 # sent exactly once
+
+
+def test_deferred_mode_test_fire_replies_at_once():
+    t = [0]; sent = []
+    c = Controller(clock_us=lambda: t[0], fire=lambda cfg: (t[0], [t[0] + o for o in schedule(cfg)]),
+                   send=sent.append, deferred=True)
+    c.start(); c.handle_command({"c": "test_fire"})
+    assert sent[-1]["t"] == "shot" and sent[-1]["src"] == "test"
+
+
+class FakeHw:
+    """Primed/unprimed like the Pico glue: fire works once per prime."""
+
+    def __init__(self, t):
+        self.t, self.ready, self.primes, self.fires = t, False, 0, 0
+
+    def prime(self, cfg):
+        self.primes += 1
+        self.ready = True
+
+    def fire(self, cfg):
+        if not self.ready:
+            return None
+        self.ready = False
+        self.fires += 1
+        return self.t[0], [self.t[0] + o for o in schedule(cfg)]
+
+
+def test_irq_during_poll_clock_read_keeps_lockout_and_does_not_reprime():
+    # Regression (review r1 #1): the IRQ lands between poll()'s clock read and its
+    # read of _last. The new shot must keep its lockout and the running state
+    # machines must not be re-primed under it.
+    t = [1_000_000]; sent = []; inject = [False]
+    hw = FakeHw(t)
+
+    def clock():
+        now = t[0]
+        if inject[0]:
+            inject[0] = False
+            t[0] += 5                               # the IRQ comes a few us later
+            c.on_sound_edge()
+        return now
+
+    c = Controller(clock_us=clock, fire=hw.fire, send=sent.append, prime=hw.prime, deferred=True)
+    c.start(); c.handle_command({"c": "arm"})
+    assert hw.primes == 1 and hw.ready
+    inject[0] = True
+    c.poll()
+    assert hw.fires == 1
+    assert c._last == 1_000_005                    # lockout survives
+    assert hw.primes == 1 and not hw.ready         # not re-primed mid-train
+    c.poll()
+    assert [s["id"] for s in shots(sent)] == [1]
+    t[0] += 1_000_000; c.on_sound_edge(); c.poll()
+    assert hw.fires == 1 and hw.primes == 1        # still in lockout
+    t[0] += 600_000; c.poll()
+    assert hw.primes == 2
+
+
+def test_irq_during_test_fire_clock_read_is_not_a_double_shot():
+    t = [0]; sent = []; inject = [False]
+    hw = FakeHw(t)
+
+    def clock():
+        now = t[0]
+        if inject[0]:
+            inject[0] = False
+            t[0] += 5
+            c.on_sound_edge()
+        return now
+
+    c = Controller(clock_us=clock, fire=hw.fire, send=sent.append, prime=hw.prime, deferred=True)
+    c.start(); c.handle_command({"c": "arm"})
+    inject[0] = True
+    c.handle_command({"c": "test_fire"})
+    assert hw.fires == 1 and sent[-1] == {"t": "err", "msg": "test_fire ignored: in lockout"}
+    c.poll()
+    assert [s["src"] for s in shots(sent)] == ["sound"]
 
 
 def test_prime_hook_runs_on_start_config_and_after_lockout_only():
