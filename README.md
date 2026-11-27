@@ -8,6 +8,43 @@ and the UI.
 The software is built on [OpenFlight](https://github.com/open-flight/openflight)
 and is licensed under AGPL-3.0-or-later. See `LICENSE` and `NOTICE`.
 
-More setup documentation (mock mode, hardware, firmware) arrives in later
-tasks. For the design, see
-[docs/superpowers/specs/2026-11-27-camera-launch-monitor-design.md](docs/superpowers/specs/2026-11-27-camera-launch-monitor-design.md).
+## Quick start
+
+### Mock mode (no hardware)
+
+```
+uv sync
+cd ui && npm ci && npm run build && cd ..
+uv run python -m diylm.server --mock
+```
+
+Open http://localhost:8080.
+
+### Hardware mode
+
+Plug in the Pico and camera, then:
+
+```
+uv run python -m diylm.server
+```
+
+Add `--camera cam1=0` to choose the camera index. Check
+http://localhost:8080/healthz. Wiring, firmware and the camera trigger check
+are in [docs/hardware/phase1-bringup.md](docs/hardware/phase1-bringup.md).
+
+### Dock agent (Windows)
+
+The agent starts the backend and opens the UI when the Ally is docked.
+
+```
+uv sync --extra agent
+uv run python -m diylm.agent
+```
+
+To start it at logon: `powershell -File scripts/windows/install_autostart.ps1`
+(add `-Uninstall` to remove).
+
+## Docs
+
+- [Phase 1 bring-up checklist](docs/hardware/phase1-bringup.md)
+- [Design spec](docs/superpowers/specs/2026-11-27-camera-launch-monitor-design.md)
