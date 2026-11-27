@@ -218,10 +218,9 @@ def test_caps(bad):
         validate(bad)
 
 def test_total_on_time_cap():
+    assert validate({"flashes": 8, "pulse_us": 50})["pulse_us"] == 50   # 400 µs: allowed
     with pytest.raises(ValueError, match="on-time"):
-        validate({"flashes": 8, "pulse_us": 50 + 1 - 1, "spacing_us": 600})  # 400 ok
-    # 8 x 50 = 400 is allowed; anything above is not
-    assert validate({"flashes": 8, "pulse_us": 50})["pulse_us"] == 50
+        _check_on_time(9, 50)                                             # 450 µs: refused
 
 def test_schedule_and_exposure():
     cfg = validate({})
@@ -229,12 +228,10 @@ def test_schedule_and_exposure():
     assert exposure_us(cfg) == 20 + 3 * 600 + 5 + 50
 ```
 
-Note: `test_total_on_time_cap` as written is contradictory (8×50 = 400 is
-allowed). Implement the rule "on-time > 400 µs raises" and replace its first
-assertion with a case that does exceed it. Since `pulse_us` ≤ 50 and
-`flashes` ≤ 8, the on-time cap can only be exceeded if those caps change, so
-assert it via a direct call to the internal `_check_on_time(flashes,
-pulse_us)` helper with `(9, 50)`.
+`_check_on_time(flashes, pulse_us)` is a module-level helper that `validate`
+calls; it raises `ValueError("on-time ...")` when `flashes * pulse_us > 400`.
+It's a separate guard so the 400 µs cap still holds if the per-field caps are
+ever loosened.
 
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement.** **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Check MicroPython compatibility.** `uv run python -c "import ast,sys; [ast.parse(open(p).read()) for p in sys.argv[1:]]" src/diylm/pico/protocol.py src/diylm/pico/strobe.py`, plus a test asserting their only imports are `json`:
@@ -278,7 +275,7 @@ logic is testable on CPython:
   - `clock_us()` returns µs
 - Methods: `handle_command(dict)`, `on_sound_edge()`, `on_test_fire()`.
 - Behavior:
-  - Starts disarmed and sends `hello` on boot.
+  - Starts disarmed and sends `hello` on boot and in reply to `ping`.
   - `config` runs `validate` (on error, sends `err` and keeps the old config) and replies `cfg`.
   - Edges while disarmed, or within `lockout_ms` of the last shot, are ignored.
   - Each shot increments `id` and sends a `shot` event with `exp_us = exposure_us(cfg)`.
@@ -301,6 +298,10 @@ def test_hello_on_start():
     c, t, sent = make(); c.start()
     assert sent[0]["t"] == "hello" and sent[0]["app"] == "diylm" and sent[0]["proto"] == 1
 
+def test_ping_answers_hello():
+    c, t, sent = make(); c.start(); c.handle_command({"c": "ping"})
+    assert sent[-1]["t"] == "hello"
+
 def test_ignores_edges_when_disarmed():
     c, t, sent = make(); c.start(); c.on_sound_edge()
     assert not [m for m in sent if m["t"] == "shot"]
@@ -320,7 +321,7 @@ def test_bad_config_keeps_old():
 
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement** `Controller` and the glue. **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Write `deploy.py`.** It runs `mpremote cp` for `firmware/pico/main.py`, `src/diylm/pico/protocol.py` and `src/diylm/pico/strobe.py` to the Pico root, then `mpremote reset`.
-- [ ] **Step 6: Write `pico_selftest.py`.** It uses `PicoLink` from Task 5 (write it after Task 5, or stub it with raw pyserial now) to:
+- [ ] **Step 6: Write `pico_selftest.py`.** It uses plain pyserial plus `protocol.encode`/`decode` (not `PicoLink`, which comes in Task 5) to:
   - check `hello`
   - send `config` with defaults, expecting `cfg`
   - `arm`, expecting `armed`
@@ -344,8 +345,9 @@ def test_bad_config_keeps_old():
 - Produces:
   - `PICO_VID = 0x2E8A`
   - `candidate_ports(ports: Iterable[ListPortInfo-like]) -> list[str]`: ports with `vid == PICO_VID`
-  - `probe(port: str, open_serial=serial.Serial, timeout_s=1.0) -> bool`: sends `ping`, returns True only on a `hello` with `app == "diylm"`. Firmware answers `ping` with `hello`; add that to Task 4's `handle_command` and its test.
+  - `probe(port: str, open_serial=serial.Serial, timeout_s=1.0) -> bool`: sends `ping`, returns True only on a `hello` with `app == "diylm"` (Task 4's firmware answers `ping` with `hello`).
   - `find_pico(list_ports=serial.tools.list_ports.comports, open_serial=serial.Serial) -> str | None`
+  - `class PicoDisconnected(Exception)`: raised by `send` after the link is lost
   - `class PicoLink(port: str, on_event: Callable[[dict], None], open_serial=serial.Serial)` with methods `start()`, `send(cmd: dict)`, `close()`, and property `connected: bool`
     - A reader thread decodes lines. It skips `None` results (logs at debug), calls `on_event` for each event, and on any `SerialException`/`OSError` sets `connected=False`, calls `on_event({"t":"disconnected"})` once, and exits.
 
@@ -381,6 +383,7 @@ def test_send_after_disconnect_raises_cleanly():
 **Interfaces:**
 - Produces:
   - `@dataclass(frozen=True) class Frame: image: np.ndarray; host_time: float; index: int`
+  - `class CameraDisconnected(Exception)` and `class TriggerUnsupported(Exception)` (in `camera/base.py`)
   - `class CameraSource(Protocol)`, with members:
     - `name: str`
     - `open() -> None`

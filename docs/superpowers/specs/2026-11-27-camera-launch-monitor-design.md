@@ -309,7 +309,7 @@ NOTICE crediting OpenFlight; this repo becomes **AGPL-3.0-or-later**.
 | Take | Why |
 |---|---|
 | `ballistics.py`, `clubs/`, the `Shot` data types it needs (adapted) | Proven carry model |
-| `gspro/`, `sim/` | Simulator connectors (copied now, wired up in the later simulator phase) |
+| `gspro/`, `sim/` | Simulator connectors (copied in the simulator phase, not before) |
 | `session_logger.py` | Session logs |
 | `ui/` (React) | Shot screen, stats, shots, camera replay, themes, i18n; remove radar-specific panels |
 | `models/*.onnx` (golf-ball YOLO) and `scripts/vision/` training notebooks | Ball detection starting point |
