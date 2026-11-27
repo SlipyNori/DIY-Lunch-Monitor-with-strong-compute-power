@@ -274,7 +274,13 @@ def test_send_failure_during_connect_drops_link_and_retries(ui_dir, tmp_path):
         rt.shutdown()
 
 
-def test_trigger_unsupported_keeps_link(ui_dir, tmp_path):
+def assert_never_armed(link):
+    assert {"c": "arm"} not in link.sent
+    assert link.sent[0] == {"c": "config", **strobe.DEFAULTS}
+    assert link.sent[-1] == {"c": "disarm"}
+
+
+def test_trigger_unsupported_keeps_link_but_pico_stays_disarmed(ui_dir, tmp_path):
     links, cams = FakeLinkFactory(), []
     app, _, rt = hw_app(ui_dir, tmp_path, links, cams, cam_cls=NoTriggerCamera)
     http = app.test_client()
@@ -282,11 +288,19 @@ def test_trigger_unsupported_keeps_link(ui_dir, tmp_path):
         assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "trigger-unsupported")
         assert http.get("/healthz").get_json()["pico"] is True
         assert len(links.links) == 1 and not links.links[0].closed
+        assert_never_armed(links.links[0])
+        assert cams[0].is_open and not cams[0].triggered  # capture.disarm() ran
+        # Every reconnect re-checks: still never armed.
+        links.links[0].connected = False
+        links.links[0].on_event({"t": "disconnected"})
+        assert wait_for(lambda: len(links.links) == 2 and
+                        http.get("/healthz").get_json().get("cameras") == "trigger-unsupported")
+        assert_never_armed(links.links[1])
     finally:
         rt.shutdown()
 
 
-def test_no_cameras_reports_none(ui_dir, tmp_path):
+def test_no_cameras_reports_none_and_pico_stays_disarmed(ui_dir, tmp_path):
     links = FakeLinkFactory()
     app, _, rt = create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
                             pico_finder=lambda: "COM9", camera_factory=lambda: [],
@@ -294,8 +308,41 @@ def test_no_cameras_reports_none(ui_dir, tmp_path):
     http = app.test_client()
     try:
         assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "none")
+        assert_never_armed(links.links[0])
     finally:
         rt.shutdown()
+
+
+class BrokenExposureCamera(FakeCamera):
+    def set_exposure_us(self, us):
+        raise RuntimeError("exposure rejected")
+
+
+def test_generic_arm_failure_reports_none_and_pico_stays_disarmed(ui_dir, tmp_path):
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams, cam_cls=BrokenExposureCamera)
+    http = app.test_client()
+    try:
+        assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "none")
+        assert_never_armed(links.links[0])
+        assert not cams[0].is_open  # released
+    finally:
+        rt.shutdown()
+
+
+def test_shutdown_closes_everything_even_if_disarm_send_raises(ui_dir, tmp_path):
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams)
+    http = app.test_client()
+    assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "ok")
+    link = links.links[0]
+
+    def boom(cmd):
+        raise OSError("write failed")
+
+    link.send = boom
+    rt.shutdown()
+    assert link.closed and not cams[0].is_open
 
 
 def test_hardware_ignores_simulate_shot(ui_dir, tmp_path):

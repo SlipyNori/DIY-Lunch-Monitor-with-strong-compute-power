@@ -145,8 +145,11 @@ class Runtime:
             conn.capture = ShotCapture(cams, self._capture_dir, self._on_capture_result,
                                        self._on_capture_status)
             conn.link.send({"c": "config", **strobe.DEFAULTS})
-            conn.link.send({"c": "arm"})
             conn.cameras = self._arm_capture(conn.capture, cams)
+            if conn.cameras == "ok":
+                conn.link.send({"c": "arm"})
+            else:  # no strobe flashes without a capture to receive them
+                self._send_disarm(conn.link)
         except PicoDisconnected:
             log.warning("Pico on %s went away while arming; will retry", port)
             self._close_conn(conn)
@@ -185,8 +188,7 @@ class Runtime:
     @staticmethod
     def _arm_capture(capture: ShotCapture, cams: list) -> str:
         if not cams:
-            log.warning("no camera available; Pico triggers will save metadata only")
-            capture.arm(strobe.DEFAULTS)
+            log.warning("no camera available; the Pico stays disarmed")
             return "none"
         try:
             capture.arm(strobe.DEFAULTS)
@@ -194,10 +196,11 @@ class Runtime:
         except TriggerUnsupported as exc:
             log.warning(
                 "Cameras cannot be hardware-triggered yet (%s). The Pico stays connected "
-                "but shots are not captured until the camera trigger check passes.", exc)
+                "but disarmed until the camera trigger check passes.", exc)
+            capture.disarm()  # don't leave some cameras half-armed
             return "trigger-unsupported"
         except Exception:  # noqa: BLE001
-            log.exception("arming cameras failed; releasing them")
+            log.exception("arming cameras failed; releasing them, the Pico stays disarmed")
             capture.close()
             return "none"
 
@@ -208,12 +211,17 @@ class Runtime:
             self._close_conn(conn)
 
     @staticmethod
-    def _close_conn(conn: _Conn, disarm: bool = False) -> None:
+    def _send_disarm(link) -> None:
+        """Best effort: a dead link is caught by the supervisor's next check."""
+        try:
+            link.send({"c": "disarm"})
+        except Exception:  # noqa: BLE001
+            log.warning("could not send disarm to the Pico", exc_info=True)
+
+    @classmethod
+    def _close_conn(cls, conn: _Conn, disarm: bool = False) -> None:
         if disarm and conn.link.connected:
-            try:
-                conn.link.send({"c": "disarm"})
-            except PicoDisconnected:
-                pass
+            cls._send_disarm(conn.link)
         if conn.capture is not None:
             try:
                 conn.capture.close()
