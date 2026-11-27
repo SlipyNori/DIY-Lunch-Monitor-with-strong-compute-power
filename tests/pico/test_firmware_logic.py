@@ -353,3 +353,74 @@ def test_strobe_words_encode_schedule():
 
 def test_hardware_not_touched_on_cpython():
     assert firmware.HARDWARE is False
+
+
+# --- host-liveness watchdog (final review F1) -------------------------------
+
+def test_host_timeout_constant():
+    assert firmware.HOST_TIMEOUT_MS == 3000
+
+
+def test_armed_stays_armed_inside_host_timeout():
+    c, t, sent = make(); c.start(); c.handle_command({"c": "arm"})
+    t[0] += 2_900_000; c.poll()
+    assert c.armed is True
+    assert sent[-1] == {"t": "armed"}
+
+
+def test_armed_auto_disarms_after_host_silence():
+    leds = []
+    t = [0]; sent = []
+    c = Controller(clock_us=lambda: t[0], fire=lambda cfg: (t[0], [t[0] + o for o in schedule(cfg)]),
+                   send=sent.append, led=leds.append)
+    c.start(); c.handle_command({"c": "arm"})
+    t[0] += 3_000_000; c.poll()
+    assert c.armed is False and leds[-1] is False
+    assert sent[-1] == {"t": "disarmed", "reason": "host timeout"}
+    c.on_sound_edge()
+    assert not shots(sent)
+    t[0] += 10_000_000; c.poll()
+    assert sent[-1] == {"t": "disarmed", "reason": "host timeout"}   # sent once only
+    assert len([m for m in sent if m["t"] == "disarmed"]) == 1
+
+
+@pytest.mark.parametrize("cmd", [{"c": "ping"}, {"c": "config"}, {"c": "test_fire"},
+                                 {"c": "arm"}])
+def test_any_host_command_resets_host_timer(cmd):
+    c, t, sent = make(); c.start(); c.handle_command({"c": "arm"})
+    t[0] += 2_000_000; c.handle_command(dict(cmd)); c.poll()
+    t[0] += 2_000_000; c.poll()                       # 4 s since arm, 2 s since cmd
+    assert c.armed is True
+    t[0] += 1_000_000; c.poll()                       # 3 s since cmd
+    assert c.armed is False and sent[-1]["reason"] == "host timeout"
+
+
+def test_disarm_command_counts_as_host_contact():
+    c, t, sent = make(); c.start(); c.handle_command({"c": "arm"})
+    t[0] += 2_000_000; c.handle_command({"c": "disarm"}); c.handle_command({"c": "arm"})
+    t[0] += 2_900_000; c.poll()
+    assert c.armed is True
+
+
+def test_unknown_command_does_not_reset_host_timer():
+    c, t, sent = make(); c.start(); c.handle_command({"c": "arm"})
+    t[0] += 2_000_000; c.handle_command({"c": "bogus"})
+    t[0] += 1_000_000; c.poll()
+    assert c.armed is False
+
+
+def test_disarmed_pico_sends_nothing_on_host_silence():
+    c, t, sent = make(); c.start(); n = len(sent)
+    t[0] += 60_000_000; c.poll()
+    assert len(sent) == n and c.armed is False
+
+
+def test_host_timeout_is_wrap_safe():
+    t = [TICKS - 1_000_000]; sent = []
+    c = Controller(clock_us=lambda: t[0], fire=lambda cfg: None, send=sent.append,
+                   diff_us=ticks_diff)
+    c.start(); c.handle_command({"c": "arm"})
+    t[0] = (t[0] + 2_900_000) % TICKS; c.poll()      # past the wrap, 2.9 s
+    assert c.armed is True
+    t[0] = (t[0] + 100_000) % TICKS; c.poll()
+    assert c.armed is False

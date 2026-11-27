@@ -26,6 +26,8 @@ import cv2
 import numpy as np
 
 SHOTS = 20
+# Keep the gap between commands well under the firmware's 3 s host watchdog
+# (HOST_TIMEOUT_MS): the Pico disarms itself when the host goes quiet that long.
 INTERVAL_S = 1.0
 FRAME_WINDOW_S = 0.2
 FLASH_FACTOR = 2.0
@@ -85,6 +87,14 @@ def validate_dark(image) -> np.ndarray:
     if image is None or getattr(image, "size", 0) == 0:
         raise NoDarkReference("no dark reference")
     return image
+
+
+def safe_disarm(link) -> None:
+    """Best effort: never leave the Pico armed when the check ends."""
+    try:
+        link.send({"c": "disarm"})
+    except Exception:  # noqa: BLE001 - the link may already be gone
+        pass
 
 
 def passes_gate(report: dict) -> bool:
@@ -178,7 +188,8 @@ def run_shots(cam, link, events, dark_frame) -> List[ShotResult]:
         shot_rx = None
         try:
             while True:
-                ev = events.get(timeout=2.0)
+                # 1 s + INTERVAL_S keeps even a missed shot under the 3 s watchdog.
+                ev = events.get(timeout=1.0)
                 if ev.get("t") == "shot":
                     shot_rx = time.monotonic()
                     break
@@ -265,6 +276,7 @@ def main(argv=None) -> int:
             finally:
                 cam.close()
     finally:
+        safe_disarm(link)
         link.close()
 
     return _write(args.out, reports)

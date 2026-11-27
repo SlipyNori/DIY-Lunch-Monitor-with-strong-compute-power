@@ -33,6 +33,14 @@ def wait_for(cond, timeout=2.0):
     return cond()
 
 
+PING = {"c": "ping"}
+
+
+def cmds(link):
+    """Commands sent to the fake link, without the supervisor's liveness pings."""
+    return [c for c in link.sent if c != PING]
+
+
 def events(client, name):
     return [e["args"][0] if e["args"] else None for e in client.get_received() if e["name"] == name]
 
@@ -211,7 +219,7 @@ def test_hardware_arms_and_forwards_shot_to_shot_processing(ui_dir, tmp_path):
                                                    "cameras": "ok"}
         (link,) = links.links
         assert link.port == "COM9"
-        assert link.sent == [{"c": "config", **strobe.DEFAULTS}, {"c": "arm"}]
+        assert cmds(link) == [{"c": "config", **strobe.DEFAULTS}, {"c": "arm"}]
         (cam,) = cams
         assert cam.is_open and cam.triggered and cam.exposure_us == strobe.exposure_us(strobe.DEFAULTS)
 
@@ -228,7 +236,7 @@ def test_hardware_arms_and_forwards_shot_to_shot_processing(ui_dir, tmp_path):
     finally:
         rt.shutdown()
     assert link.closed and not cam.is_open
-    assert link.sent[-1] == {"c": "disarm"}
+    assert cmds(link)[-1] == {"c": "disarm"}
 
 
 def test_pico_disconnect_event_then_reconnect(ui_dir, tmp_path):
@@ -242,7 +250,7 @@ def test_pico_disconnect_event_then_reconnect(ui_dir, tmp_path):
         first.on_event({"t": "disconnected"})
         assert wait_for(lambda: first.closed and not cams[0].is_open)
         assert wait_for(lambda: len(links.links) == 2 and http.get("/healthz").get_json()["pico"])
-        assert links.links[1].sent[-1] == {"c": "arm"}
+        assert cmds(links.links[1])[-1] == {"c": "arm"}
     finally:
         rt.shutdown()
 
@@ -276,9 +284,10 @@ def test_send_failure_during_connect_drops_link_and_retries(ui_dir, tmp_path):
 
 
 def assert_never_armed(link):
-    assert {"c": "arm"} not in link.sent
-    assert link.sent[0] == {"c": "config", **strobe.DEFAULTS}
-    assert link.sent[-1] == {"c": "disarm"}
+    sent = cmds(link)
+    assert {"c": "arm"} not in sent
+    assert sent[0] == {"c": "config", **strobe.DEFAULTS}
+    assert sent[-1] == {"c": "disarm"}
 
 
 def test_trigger_unsupported_keeps_link_but_pico_stays_disarmed(ui_dir, tmp_path):
@@ -344,6 +353,48 @@ def test_shutdown_closes_everything_even_if_disarm_send_raises(ui_dir, tmp_path)
     link.send = boom
     rt.shutdown()
     assert link.closed and not cams[0].is_open
+
+
+def test_supervisor_pings_pico_periodically_while_connected(ui_dir, tmp_path):
+    # Final review F1: the firmware disarms itself after 3 s without a host
+    # command, so the supervisor must keep it fed while the link is up.
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams)
+    try:
+        assert wait_for(lambda: links.links and links.links[0].sent.count(PING) >= 3)
+        link = links.links[0]
+        assert link.sent[:2] == [{"c": "config", **strobe.DEFAULTS}, {"c": "arm"}]
+        assert all(c == PING for c in link.sent[2:])  # only pings after arming
+        # Lost link: no more pings to it.
+        link.connected = False
+        link.on_event({"t": "disconnected"})
+        assert wait_for(lambda: link.closed)
+        n = link.sent.count(PING)
+        time.sleep(0.2)
+        assert link.sent.count(PING) == n
+    finally:
+        rt.shutdown()
+
+
+def test_hello_replies_and_firmware_events_are_not_forwarded(ui_dir, tmp_path, caplog):
+    import logging
+
+    links, cams = FakeLinkFactory(), []
+    app, sio, rt = hw_app(ui_dir, tmp_path, links, cams)
+    try:
+        http = app.test_client()
+        assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "ok")
+        c = sio.test_client(app)
+        c.get_received()
+        with caplog.at_level(logging.DEBUG, logger="diylm.server.app"):
+            links.links[0].on_event({"t": "hello", "app": "diylm", "proto": 1, "fw": "0.1.0"})
+            links.links[0].on_event({"t": "err", "msg": "config rejected: nope"})
+        assert c.get_received() == []
+        warn = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert any("config rejected: nope" in r.getMessage() for r in warn)  # M2
+        assert not any("hello" in r.getMessage() for r in warn)
+    finally:
+        rt.shutdown()
 
 
 def test_hardware_ignores_simulate_shot(ui_dir, tmp_path):

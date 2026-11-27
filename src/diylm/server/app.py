@@ -26,7 +26,9 @@ from diylm.shots import make_mock_shot
 log = logging.getLogger(__name__)
 
 RETRY_S = 2.0  # find_pico retry interval while no link
-POLL_S = 0.5  # link health check interval while connected
+POLL_S = 0.5  # link health check + Pico ping interval while connected
+# The firmware disarms itself after 3 s (HOST_TIMEOUT_MS in firmware/pico/main.py)
+# without a host command; the supervisor pings every POLL_S to keep it armed.
 UI_MISSING = "UI not built: run npm run build in ui/"
 
 
@@ -124,6 +126,8 @@ class Runtime:
                     conn = None
                 if conn is None:
                     self._connect()
+                else:
+                    self._ping(conn)
             except Exception:  # noqa: BLE001 - the supervisor must keep running
                 log.exception("Pico supervisor error")
             self._wake.wait(self._poll_s if self._conn is not None else self._retry_s)
@@ -165,6 +169,15 @@ class Runtime:
             self._close_conn(conn, disarm=True)
             return
         log.info("Pico connected on %s; cameras: %s", port, conn.cameras)
+
+    def _ping(self, conn: _Conn) -> None:
+        """Keep the firmware's host watchdog fed; a failed send marks the link
+        lost, which the next pass handles."""
+        try:
+            conn.link.send({"c": "ping"})
+        except PicoDisconnected:
+            log.debug("ping failed: Pico link lost")
+            self._wake.set()
 
     def _open_cameras(self) -> list:
         try:
@@ -235,9 +248,18 @@ class Runtime:
     # ----- callbacks (Pico reader thread) -----
 
     def _on_pico_event(self, conn: _Conn, evt: dict) -> None:
-        if isinstance(evt, dict) and evt.get("t") == "disconnected":
+        kind = evt.get("t") if isinstance(evt, dict) else None
+        if kind == "disconnected":
             conn.lost = True
             self._wake.set()
+        elif kind == "hello":  # reply to the supervisor's ping
+            log.debug("Pico hello: %r", evt)
+            return
+        elif kind == "err":
+            log.warning("Pico error: %s", evt.get("msg"))
+            return
+        elif kind == "disarmed" and evt.get("reason"):
+            log.warning("Pico disarmed itself: %s", evt.get("reason"))
         capture = conn.capture
         if capture is not None:
             capture.handle_event(evt)

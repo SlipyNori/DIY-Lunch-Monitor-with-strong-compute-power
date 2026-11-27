@@ -116,3 +116,23 @@ def test_capture_dark_uses_fake_camera_and_fails_when_empty():
     import threading
     threading.Timer(0.05, cam.inject, [np.full((2, 2), 3, np.uint8)]).start()
     assert int(tc.capture_dark(cam)[0, 0]) == 3
+
+
+def test_safe_disarm_sends_disarm_and_swallows_errors():
+    sent = []
+
+    class Link:
+        def send(self, msg):
+            sent.append(msg)
+    tc.safe_disarm(Link())
+    assert sent == [{"c": "disarm"}]
+
+    class Dead:
+        def send(self, msg):
+            raise OSError("gone")
+    tc.safe_disarm(Dead())
+
+
+def test_shot_interval_stays_inside_pico_host_timeout():
+    # The firmware disarms after 3 s without a host command (F1).
+    assert tc.INTERVAL_S < 3.0

@@ -38,6 +38,12 @@ Rules
       and answers ``err`` when it is refused.
     * Each shot increments ``id`` and sends
       ``{"t":"shot","id","src","trig_us","flash_us","exp_us"}``.
+    * Host watchdog: while armed, if no valid command (ping, arm, disarm,
+      config, test_fire) has arrived for HOST_TIMEOUT_MS, the Pico disarms
+      itself and sends ``{"t":"disarmed","reason":"host timeout"}``. The host
+      server pings every 0.5 s while connected, so this only fires when the
+      host is gone (crashed, killed, unplugged) and nothing would receive a
+      capture: the strobe must not keep flashing for nobody.
 
 Timestamps
     ``trig_us`` is the Pico's ``time.ticks_us()`` at the camera trigger's rising
@@ -80,6 +86,8 @@ SRC_TEST = "test"
 
 # time.ticks_diff() spans +-2**29 us (~536 s); keep the lockout well inside that.
 MAX_LOCKOUT_MS = 500000
+HOST_TIMEOUT_MS = 3000     # armed + no host command this long -> auto-disarm
+_HOST_COMMANDS = ("ping", "arm", "disarm", "config", "test_fire")
 
 
 def _sub(a, b):
@@ -127,6 +135,7 @@ class Controller:
         self._set_lockout()
         self.armed = False
         self.shots = 0
+        self._host_us = clock_us()  # clock_us of the last valid host command (main loop only)
         # Every attribute the IRQ path writes is created here: adding one later
         # could grow the instance dict, i.e. allocate inside the IRQ.
         self._last = None          # clock_us of the last shot while its lockout may run
@@ -150,6 +159,8 @@ class Controller:
                 self._err("not a command")
             return                 # an event ("t") echoed back is ignored quietly
         c = msg["c"]
+        if c in _HOST_COMMANDS:
+            self._host_us = self.clock_us()   # before dispatch: test_fire polls
         if c == "ping":
             self._hello()
         elif c == "arm":
@@ -169,12 +180,17 @@ class Controller:
 
     def poll(self):
         """Call often from the main loop: sends a pending shot, expires the lockout
-        (also guarding against tick-counter wrap aliasing), then re-primes."""
+        (also guarding against tick-counter wrap aliasing), disarms when the
+        host has gone quiet, then re-primes."""
         self._flush()
         last = self._last          # read _last before the clock (see class docstring)
         now = self.clock_us()
         if last is not None and not self._in_lockout(last, now):
             self._last = None      # safe: hardware is unprimed while _last is set
+        if self.armed and self._host_silent(now):
+            self.armed = False     # the IRQ only reads this flag
+            self._led_set(False)
+            self.send({"t": "disarmed", "reason": "host timeout"})
         if self._need_prime and self._last is None:
             self._need_prime = False
             if self._prime is not None:
@@ -217,6 +233,10 @@ class Controller:
         if not self._deferred:
             self._flush()
         return True
+
+    def _host_silent(self, now):
+        d = self._diff(now, self._host_us)
+        return d < 0 or d >= HOST_TIMEOUT_MS * 1000   # negative = wrapped: long silent
 
     def _in_lockout(self, last, now):
         d = self._diff(now, last)

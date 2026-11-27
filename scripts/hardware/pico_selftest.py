@@ -73,6 +73,15 @@ class Link:
         return None
 
 
+def safe_disarm(link):
+    """Best effort: never leave the Pico armed when the self-test ends (a
+    Ctrl-C or error included). The firmware's 3 s host watchdog is the backstop."""
+    try:
+        link.send({"c": "disarm"})
+    except Exception:  # noqa: BLE001 - the port may already be gone
+        pass
+
+
 def report(name, ok, detail=""):
     print("%s  %s%s" % ("PASS" if ok else "FAIL", name, ("  - " + detail) if detail else ""))
     return ok
@@ -122,7 +131,11 @@ def main(argv=None):
         return 1
     print("Pico self-test on %s" % port)
     with serial.Serial(port, 115200, timeout=0.1) as ser:
-        ok = run(Link(ser))
+        link = Link(ser)
+        try:
+            ok = run(link)
+        finally:
+            safe_disarm(link)
     print("ALL PASS" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

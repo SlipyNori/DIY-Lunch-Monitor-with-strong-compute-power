@@ -71,3 +71,45 @@ def test_selftest_flags_bad_spacing(capsys):
 
 def test_check_shot_missing():
     assert selftest.check_shot(None, dict(firmware.strobe.DEFAULTS)) == ["no shot event"]
+
+
+# --- best-effort disarm on exit (final review F1) ---------------------------
+
+def test_selftest_safe_disarm_disarms_and_swallows_errors():
+    ser = FakeSerial()
+    link = selftest.Link(ser)
+    ser.ctl.handle_command({"c": "arm"})
+    selftest.safe_disarm(link)
+    assert ser.ctl.armed is False
+
+    class Dead:
+        def send(self, msg):
+            raise OSError("port gone")
+    selftest.safe_disarm(Dead())  # no exception
+
+
+def test_selftest_main_disarms_even_when_run_raises(monkeypatch):
+    import serial
+
+    ser = FakeSerial()
+    ser.ctl.handle_command({"c": "arm"})
+
+    class Port:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return ser
+
+        def __exit__(self, *a):
+            return False
+
+    def boom(link):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(serial, "Serial", Port)
+    monkeypatch.setattr(selftest, "run", boom)
+    import pytest
+    with pytest.raises(KeyboardInterrupt):
+        selftest.main(["--port", "COM7"])
+    assert ser.ctl.armed is False
