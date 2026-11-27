@@ -117,7 +117,10 @@ pulses too.
 
 1. Plug in the camera and list cameras: 
    `uv run python scripts/hardware/camera_trigger_check.py --list`
-2. Run the check: 
+2. **Dim the room** (curtains closed, lights off or low). The check compares
+   each flash frame with a no-flash frame; in a bright room the flash may not
+   stand out enough and the check fails even if triggering works.
+3. Run the check: 
    `uv run python scripts/hardware/camera_trigger_check.py --camera 0`
    It tries each trigger-enable method, arms the Pico, and fires 20 test shots
    one second apart.
@@ -126,9 +129,19 @@ pulses too.
      if needed.
    - If you switch the camera into trigger mode with the vendor's own tool
      instead, run with `--method manual`.
-3. Read the report at `captures/trigger_check_report.json`.
+4. Read the report at `captures/trigger_check_report.json`. Its `result`
+   field is the verdict.
 
-**PASS means:** `missed` is 0 and `flash_visible_ratio` is at least 0.95.
+**PASS means:** `result` is `PASS`: `missed` is 0 and `flash_visible_ratio`
+is at least 0.95. A frame counts as "flash visible" only if its brightness is
+more than twice the no-flash frame's AND at least 15 levels (of 255) higher.
+The report also records `dark_mean` (the no-flash frame), `first_flash_mean`
+and `exposure_accepted`.
+
+If `result` is `INVALID: exposure rejected`, the camera refused the fixed
+exposure the check asked for, so the frames prove nothing either way. This
+is neither a pass nor a fail: find out how this camera sets manual exposure
+(vendor tool or documentation) before trusting the gate.
 
 If it passes, you may buy cameras 2 and 3. If it fails, use the fallback order
 from section 1.

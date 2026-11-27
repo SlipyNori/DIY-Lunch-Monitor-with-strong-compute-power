@@ -11,36 +11,80 @@ tc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tc)
 
 
+def img(v):
+    return np.full((8, 8), v, np.uint8)
+
+
 def test_flash_visible_requires_double_brightness():
-    dark = np.full((8, 8), 10, np.uint8)
-    assert tc.flash_visible(np.full((8, 8), 21, np.uint8), dark)
-    assert not tc.flash_visible(np.full((8, 8), 20, np.uint8), dark)
+    # dark 20: +15 is met from 35, so the 2x rule (> 40) is the binding one
+    dark = img(20)
+    assert tc.flash_visible(img(41), dark)
+    assert not tc.flash_visible(img(40), dark)
+
+
+def test_flash_visible_requires_absolute_rise_of_15():
+    # dark 10: 2x is met from 21, so the +15 rule (>= 25) is the binding one
+    dark = img(10)
+    assert tc.flash_visible(img(25), dark)
+    assert not tc.flash_visible(img(24), dark)
+    assert not tc.flash_visible(img(21), dark)
 
 
 def test_flash_visible_with_black_dark_frame():
-    dark = np.zeros((8, 8), np.uint8)
-    assert tc.flash_visible(np.full((8, 8), 1, np.uint8), dark)
+    # A black dark frame no longer passes on a 1-level sensor noise bump.
+    dark = img(0)
+    assert not tc.flash_visible(img(1), dark)
+    assert not tc.flash_visible(img(14), dark)
+    assert tc.flash_visible(img(15), dark)
     assert not tc.flash_visible(dark, dark)
 
 
 def test_summarize():
     results = [
-        tc.ShotResult(True, 0.010, True),
-        tc.ShotResult(True, 0.030, False),
         tc.ShotResult(False, None, False),
-        tc.ShotResult(True, 0.020, True),
+        tc.ShotResult(True, 0.010, True, 80.0),
+        tc.ShotResult(True, 0.030, False, 12.0),
+        tc.ShotResult(True, 0.020, True, 90.0),
     ]
     rep = tc.summarize("opencv-prop", results)
     assert rep["flash_visible_ratio"] == pytest.approx(2 / 3)
     del rep["flash_visible_ratio"]
     assert rep == {"method": "opencv-prop", "frames_received": 3, "missed": 1,
-                   "median_latency_ms": 20.0}
+                   "median_latency_ms": 20.0, "first_flash_mean": 80.0}
 
 
 def test_summarize_no_frames():
     rep = tc.summarize("m", [tc.ShotResult(False, None, False)] * 2)
     assert rep["frames_received"] == 0 and rep["median_latency_ms"] is None
     assert rep["flash_visible_ratio"] == 0.0
+    assert rep["first_flash_mean"] is None
+
+
+def test_verdict():
+    good = {"missed": 0, "flash_visible_ratio": 1.0, "exposure_accepted": True}
+    assert tc.verdict(good) == "PASS"
+    assert tc.verdict(dict(good, missed=2)) == "FAIL"
+    # An exposure the camera rejected makes the run meaningless either way.
+    assert tc.verdict(dict(good, exposure_accepted=False)) == "INVALID: exposure rejected"
+    assert tc.verdict(dict(good, missed=2, exposure_accepted=False)) == "INVALID: exposure rejected"
+    assert tc.verdict({"method": "m", "error": "no dark reference"}).startswith("FAIL")
+
+
+def test_write_report_fields_and_exit_codes(tmp_path):
+    out = tmp_path / "r.json"
+    base = {"method": "manual", "frames_received": 20, "missed": 0, "median_latency_ms": 5.0,
+            "flash_visible_ratio": 1.0, "first_flash_mean": 90.0, "dark_mean": 8.0,
+            "exposure_accepted": True}
+    assert tc._write(str(out), [dict(base)]) == 0
+    import json
+    rep = json.loads(out.read_text())
+    assert rep["result"] == "PASS"
+    assert rep["dark_mean"] == 8.0 and rep["first_flash_mean"] == 90.0
+    assert rep["exposure_accepted"] is True
+    assert tc._write(str(out), [dict(base, exposure_accepted=False)]) != 0
+    assert json.loads(out.read_text())["result"] == "INVALID: exposure rejected"
+    assert tc._write(str(out), [dict(base, missed=1)]) != 0
+    assert json.loads(out.read_text())["result"] == "FAIL"
 
 
 def test_summarize_empty():

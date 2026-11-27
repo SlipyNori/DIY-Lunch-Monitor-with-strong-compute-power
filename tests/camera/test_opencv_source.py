@@ -195,3 +195,79 @@ def test_flush_drops_queued_frame(monkeypatch):
     finally:
         gate.set()
         cam.close()
+
+
+# --- exposure (final review F3) ---------------------------------------------
+
+class RecordingCap(FakeCap):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.sets = []
+        self.reject = set()
+
+    def set(self, prop, value):
+        self.sets.append((prop, value))
+        return prop not in self.reject
+
+
+@pytest.mark.parametrize("us, expected", [(2000, -9), (1000, -10), (1895, -9), (500, -11),
+                                          (31250, -5), (1_000_000, 0)])
+def test_dshow_exposure_is_log2_seconds(us, expected):
+    assert opencv_source.exposure_value(opencv_source.cv2.CAP_DSHOW, us) == expected
+
+
+@pytest.mark.parametrize("us, expected", [(2000, 20), (1895, 19), (100, 1), (50, 1)])
+def test_v4l2_exposure_is_100us_units(us, expected):
+    assert opencv_source.exposure_value(opencv_source.cv2.CAP_V4L2, us) == expected
+
+
+def test_manual_auto_exposure_value_per_backend():
+    cv2 = opencv_source.cv2
+    assert opencv_source.manual_exposure_mode(cv2.CAP_DSHOW) == 0.25
+    assert opencv_source.manual_exposure_mode(cv2.CAP_V4L2) == 1
+
+
+@pytest.mark.parametrize("backend", ["dshow", "v4l2"])
+def test_set_exposure_turns_auto_off_first_then_sets_units(monkeypatch, backend):
+    cv2 = opencv_source.cv2
+    made = []
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *a, **k: made.append(RecordingCap()) or made[-1])
+    b = cv2.CAP_DSHOW if backend == "dshow" else cv2.CAP_V4L2
+    cam = OpenCvCamera("c", 0, backend=b)
+    cam.open()
+    try:
+        assert cam.set_exposure_us(2000) is True
+        sets = [s for s in made[0].sets if s[0] in (cv2.CAP_PROP_AUTO_EXPOSURE, cv2.CAP_PROP_EXPOSURE)]
+        if backend == "dshow":
+            assert sets == [(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25), (cv2.CAP_PROP_EXPOSURE, -9.0)]
+        else:
+            assert sets == [(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0), (cv2.CAP_PROP_EXPOSURE, 20.0)]
+    finally:
+        cam.close()
+
+
+@pytest.mark.parametrize("rejected", ["auto", "exposure"])
+def test_set_exposure_returns_false_and_warns_when_rejected(monkeypatch, caplog, rejected):
+    cv2 = opencv_source.cv2
+    cap = RecordingCap()
+    cap.reject.add(cv2.CAP_PROP_AUTO_EXPOSURE if rejected == "auto" else cv2.CAP_PROP_EXPOSURE)
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *a, **k: cap)
+    cam = OpenCvCamera("c", 0, backend=cv2.CAP_V4L2)
+    cam.open()
+    try:
+        with caplog.at_level("WARNING"):
+            assert cam.set_exposure_us(2000) is False
+        assert "not accepted" in caplog.text
+    finally:
+        cam.close()
+
+
+def test_set_exposure_without_open_raises():
+    with pytest.raises(CameraDisconnected):
+        OpenCvCamera("c", 0).set_exposure_us(2000)
+
+
+def test_fake_camera_accepts_exposure():
+    from diylm.camera.fake import FakeCamera
+    cam = FakeCamera("f")
+    assert cam.set_exposure_us(1500) is True and cam.exposure_us == 1500

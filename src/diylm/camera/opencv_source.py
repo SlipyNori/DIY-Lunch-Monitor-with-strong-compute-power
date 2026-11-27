@@ -1,5 +1,6 @@
 """OpenCV-backed camera. Windows-specific backend selection lives here only."""
 import logging
+import math
 import queue
 import sys
 import threading
@@ -13,6 +14,26 @@ from diylm.camera.base import CameraDisconnected, Frame, TriggerUnsupported
 log = logging.getLogger(__name__)
 
 READER_JOIN_TIMEOUT_S = 2.0
+
+
+def manual_exposure_mode(backend: int) -> float:
+    """CAP_PROP_AUTO_EXPOSURE value that selects MANUAL exposure.
+
+    DirectShow (Windows): 0.25 on many drivers. V4L2 (and anything else):
+    1 = V4L2_EXPOSURE_MANUAL.
+    """
+    return 0.25 if backend == cv2.CAP_DSHOW else 1
+
+
+def exposure_value(backend: int, us: int) -> int:
+    """CAP_PROP_EXPOSURE value for ``us`` microseconds, in the backend's units.
+
+    DirectShow: log2 of the exposure in seconds, rounded (2000 us -> -9, i.e.
+    1/512 s ~= 1953 us). V4L2: exposure_absolute in 100 us units (min 1).
+    """
+    if backend == cv2.CAP_DSHOW:
+        return round(math.log2(us / 1e6))
+    return max(1, round(us / 100))
 
 
 class _Session:
@@ -139,12 +160,24 @@ class OpenCvCamera:
             "no trigger-enable method confirmed yet; run "
             "scripts/hardware/camera_trigger_check.py (see docs/hardware/phase1-bringup.md)")
 
-    def set_exposure_us(self, us: int) -> None:
-        if self._cap is None:
+    def set_exposure_us(self, us: int) -> bool:
+        """Turn auto exposure off, then set ``us`` in the backend's units.
+
+        Returns True only if the driver accepted both sets (it may still round
+        the value); False is logged as a warning.
+        """
+        cap = self._cap
+        if cap is None:
             raise CameraDisconnected(self.name)
-        # UVC exposure units are backend specific; best effort, logged if rejected.
-        if not self._cap.set(cv2.CAP_PROP_EXPOSURE, float(us)):
-            log.warning("%s: exposure set to %d us was not accepted", self.name, us)
+        auto_ok = bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, float(manual_exposure_mode(self.backend))))
+        value = exposure_value(self.backend, us)
+        exp_ok = bool(cap.set(cv2.CAP_PROP_EXPOSURE, float(value)))
+        accepted = auto_ok and exp_ok
+        if not accepted:
+            log.warning("%s: exposure %d us (backend value %s) was not accepted "
+                        "(manual mode set: %s, exposure set: %s)",
+                        self.name, us, value, auto_ok, exp_ok)
+        return accepted
 
     def grab(self, timeout_s: float) -> Optional[Frame]:
         s = self._s

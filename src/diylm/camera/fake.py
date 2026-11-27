@@ -30,8 +30,9 @@ class FakeCamera:
     def set_triggered(self, enabled: bool) -> None:
         self.triggered = enabled
 
-    def set_exposure_us(self, us: int) -> None:
+    def set_exposure_us(self, us: int) -> bool:
         self.exposure_us = us
+        return True
 
     def inject(self, frame_image: np.ndarray) -> None:
         self._q.put(frame_image)

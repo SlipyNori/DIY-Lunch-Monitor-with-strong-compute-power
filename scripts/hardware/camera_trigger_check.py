@@ -7,11 +7,18 @@ Tries trigger-enable methods in order (vendor UVC extension unit, OpenCV
 property, vendor SDK). For each that reports success it arms the Pico, fires
 ``test_fire`` 20 times at 1 s intervals, counts frames received within 200 ms
 of each ``shot`` event, measures host_time minus event receipt, and checks the
-frames show the flash (mean brightness > 2x a no-flash frame). Writes
+frames show the flash (see flash_visible). Writes
 ``captures/trigger_check_report.json``. ``--method manual`` means trigger mode
 was already enabled with the vendor's own tool before running.
 
-PASS = missed == 0 and flash_visible_ratio >= 0.95 (see passes_gate).
+Run it in a dim room: the flash must stand out against the no-flash frame.
+
+result (in the report) is
+    PASS                        missed == 0 and flash_visible_ratio >= 0.95
+    FAIL                        otherwise
+    INVALID: exposure rejected  the camera did not accept the fixed exposure,
+                                so the frames say nothing about the flash
+Exit status 0 only for PASS.
 """
 import argparse
 import json
@@ -31,6 +38,9 @@ SHOTS = 20
 INTERVAL_S = 1.0
 FRAME_WINDOW_S = 0.2
 FLASH_FACTOR = 2.0
+FLASH_MIN_RISE = 15.0  # 8-bit levels: a near-black dark frame must not pass on noise
+DARK_SETTLE_S = 1.0  # free-run frames drained before the dark frame (auto gain settles)
+INVALID_EXPOSURE = "INVALID: exposure rejected"
 NOT_IMPLEMENTED = ("not implemented — fill in from the camera vendor's documentation "
                    "(see docs/hardware/phase1-bringup.md)")
 
@@ -44,11 +54,15 @@ class ShotResult:
     frame_received: bool
     latency_s: Optional[float]
     flash_visible: bool
+    mean: Optional[float] = None  # mean brightness of the received frame
 
 
 def flash_visible(frame: np.ndarray, dark_frame: np.ndarray) -> bool:
-    """Mean brightness of ``frame`` is more than 2x that of the no-flash frame."""
-    return float(np.mean(frame)) > FLASH_FACTOR * float(np.mean(dark_frame))
+    """The flash shows: mean brightness of ``frame`` is more than 2x that of the
+    no-flash frame AND at least FLASH_MIN_RISE (8-bit levels) above it."""
+    lit = float(np.mean(frame))
+    dark = float(np.mean(dark_frame))
+    return lit > FLASH_FACTOR * dark and lit - dark >= FLASH_MIN_RISE
 
 
 def summarize(method: str, results: List[ShotResult]) -> dict:
@@ -60,6 +74,7 @@ def summarize(method: str, results: List[ShotResult]) -> dict:
         "missed": len(results) - len(got),
         "median_latency_ms": statistics.median(lat) if lat else None,
         "flash_visible_ratio": (sum(r.flash_visible for r in got) / len(got)) if got else 0.0,
+        "first_flash_mean": got[0].mean if got else None,
     }
 
 
@@ -99,6 +114,15 @@ def safe_disarm(link) -> None:
 
 def passes_gate(report: dict) -> bool:
     return report["missed"] == 0 and report["flash_visible_ratio"] >= 0.95
+
+
+def verdict(report: dict) -> str:
+    """PASS / FAIL / INVALID: exposure rejected (see the module docstring)."""
+    if "error" in report:
+        return "FAIL: " + str(report["error"])
+    if report.get("exposure_accepted") is False:
+        return INVALID_EXPOSURE
+    return "PASS" if passes_gate(report) else "FAIL"
 
 
 class Method:
@@ -207,7 +231,8 @@ def run_shots(cam, link, events, dark_frame) -> List[ShotResult]:
             results.append(ShotResult(False, None, False))
         else:
             results.append(ShotResult(True, frame.host_time - shot_rx,
-                                      flash_visible(frame.image, dark_frame)))
+                                      flash_visible(frame.image, dark_frame),
+                                      float(np.mean(frame.image))))
         time.sleep(INTERVAL_S)
         print(f"  shot {n + 1}/{SHOTS}: {'frame' if frame is not None else 'MISSED'}")
     return results
@@ -249,7 +274,11 @@ def main(argv=None) -> int:
             cam = OpenCvCamera(f"cam{args.camera}", args.camera)
             try:
                 cam.open()
-                cam.set_exposure_us(args.exposure_us)
+                exposure_ok = bool(cam.set_exposure_us(args.exposure_us))
+                if not exposure_ok:
+                    print(f"  WARNING: camera rejected the {args.exposure_us} us exposure; "
+                          f"the result will be {INVALID_EXPOSURE!r}")
+                drain(cam, DARK_SETTLE_S)  # let the free-running camera settle first
                 try:
                     dark_img = capture_dark(cam)  # free-run, before trigger mode
                 except NoDarkReference as exc:
@@ -269,9 +298,11 @@ def main(argv=None) -> int:
                 results = run_shots(cam, link, events, dark_img)
                 link.send({"c": "disarm"})
                 rep = summarize(method.name, results)
+                rep["dark_mean"] = float(np.mean(dark_img))
+                rep["exposure_accepted"] = exposure_ok
                 reports.append(rep)
-                print(f"  report: {rep}  gate={'PASS' if passes_gate(rep) else 'FAIL'}")
-                if passes_gate(rep):
+                print(f"  report: {rep}  result={verdict(rep)}")
+                if verdict(rep) == "PASS":
                     break
             finally:
                 cam.close()
@@ -287,13 +318,15 @@ def _write(out_path: str, reports: list) -> int:
         print("FAIL: no method could be tried")
         return 1
     scored = [r for r in reports if "error" not in r]
-    best = (max(scored, key=lambda r: (passes_gate(r), r["frames_received"]))
+    best = (max(scored, key=lambda r: (verdict(r) == "PASS", r["frames_received"]))
             if scored else reports[0])
+    best = dict(best, result=verdict(best))
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(best, indent=2))
+    print(f"result: {best['result']}")
     print(f"wrote {out}")
-    return 0 if "error" not in best and passes_gate(best) else 1
+    return 0 if best["result"] == "PASS" else 1
 
 
 if __name__ == "__main__":
