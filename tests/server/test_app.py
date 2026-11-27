@@ -58,6 +58,7 @@ def test_mock_simulate_shot_then_get_session(mock_app):
     c.emit("simulate_shot")
     (msg,) = events(c, "shot")
     assert msg["shot"]["shot_number"] == 1
+    assert msg["shot"]["profile_id"] == "default"  # the UI scopes shots to the active profile
     assert msg["stats"]["shot_count"] == 1
     c.emit("get_session")
     (state,) = events(c, "session_state")

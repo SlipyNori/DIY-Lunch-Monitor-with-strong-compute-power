@@ -1,0 +1,135 @@
+/* OpenFlight - Instrument Panel Design System */
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap');
+
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  --font-body: 'Outfit', system-ui, -apple-system, sans-serif;
+  --radius: 0.25rem;
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 0.75rem;
+  --space-lg: 1rem;
+  --space-xl: 1.5rem;
+  --transition-fast: 0.15s ease;
+  --color-success: #4ade80;
+  --color-error: #ef4444;
+  --color-info: #60a5fa;
+  --color-warning: #fbbf24;
+  /* --color-danger / --color-danger-border are theme-scoped; see below. */
+}
+
+/*
+ * Palette values come from the "Club Select Mockups" design doc: option 6a for
+ * the dark theme, option 5a (its daylight sibling) for the light theme.
+ *
+ * --color-accent is for text and icons; --color-accent-block is for solid
+ * fills, always paired with --color-accent-fg. Dark mode uses #ffd400 for
+ * both. Light mode uses a darker, more saturated gold for both: pale
+ * #ffd400 washes out on cream, as text and as a chip fill.
+ *
+ * Kiosk contrast: muted/faint stay readable on black. Never park shot
+ * numbers on --color-text-muted. Grid gaps stay grey (--color-border).
+ */
+[data-theme='dark'] {
+  color-scheme: dark;
+  --color-bg: #0e0f10;
+  --color-surface: #16181a;
+  --color-accent: #ffd400;
+  --color-accent-block: #ffd400;
+  --color-accent-fg: #0b0b0c;
+  --color-text: #ffffff;
+  --color-text-muted: rgba(242, 241, 236, 0.78);
+  --color-text-faint: rgba(242, 241, 236, 0.58);
+  --color-border: rgba(242, 241, 236, 0.32);
+  --color-border-soft: rgba(242, 241, 236, 0.2);
+  --color-border-emphasis: var(--color-accent);
+  --color-scrim: rgba(6, 7, 8, 0.6);
+  --color-hatch: #101112;
+  --color-danger: #ff9b7d;
+  --color-danger-border: rgba(255, 120, 90, 0.5);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: #f4f2ec;
+  --color-surface: #f4f2ec;
+  --color-accent: #ffbe1b;
+  --color-accent-block: #ffbe1b;
+  --color-accent-fg: #14140f;
+  --color-text: #14140f;
+  --color-text-muted: rgba(20, 20, 15, 0.72);
+  --color-text-faint: rgba(20, 20, 15, 0.52);
+  --color-border: rgba(20, 20, 15, 0.28);
+  --color-border-soft: rgba(20, 20, 15, 0.16);
+  --color-border-emphasis: var(--color-accent);
+  --color-scrim: rgba(20, 20, 15, 0.45);
+  --color-hatch: #eae7df;
+  --color-danger: #b03a1a;
+  --color-danger-border: rgba(176, 58, 26, 0.5);
+}
+
+html {
+  /* 1rem tracks the kiosk: ~117% at 800-wide, 150% at 1024-wide (24px if the
+   * browser default is 16px). Rem type and spacing then follow the screen. */
+  font-size: clamp(112.5%, 2.34vw, 150%);
+  color: var(--color-text);
+  background-color: var(--color-bg);
+  font-family: var(--font-body);
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  font-family: var(--font-body);
+  font-size: 1rem;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+#root {
+  min-height: 100vh;
+}
+
+button {
+  font-family: var(--font-body);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--color-surface);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-muted);
+}
+
+.text-muted {
+  color: var(--color-text-muted);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

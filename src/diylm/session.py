@@ -22,6 +22,8 @@ class SessionState:
         with self._lock:
             self._seq += 1
             shot.shot_number = self._seq
+            # The UI scopes shots to the active profile; the server has one, "default".
+            shot.profile_id = "default"
             self._shots.append(shot)
         return shot_to_dict(shot)
 
