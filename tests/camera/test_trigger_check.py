@@ -1,0 +1,93 @@
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location(
+    "camera_trigger_check", ROOT / "scripts/hardware/camera_trigger_check.py")
+tc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tc)
+
+
+def test_flash_visible_requires_double_brightness():
+    dark = np.full((8, 8), 10, np.uint8)
+    assert tc.flash_visible(np.full((8, 8), 21, np.uint8), dark)
+    assert not tc.flash_visible(np.full((8, 8), 20, np.uint8), dark)
+
+
+def test_flash_visible_with_black_dark_frame():
+    dark = np.zeros((8, 8), np.uint8)
+    assert tc.flash_visible(np.full((8, 8), 1, np.uint8), dark)
+    assert not tc.flash_visible(dark, dark)
+
+
+def test_summarize():
+    results = [
+        tc.ShotResult(True, 0.010, True),
+        tc.ShotResult(True, 0.030, False),
+        tc.ShotResult(False, None, False),
+        tc.ShotResult(True, 0.020, True),
+    ]
+    rep = tc.summarize("opencv-prop", results)
+    assert rep["flash_visible_ratio"] == pytest.approx(2 / 3)
+    del rep["flash_visible_ratio"]
+    assert rep == {"method": "opencv-prop", "frames_received": 3, "missed": 1,
+                   "median_latency_ms": 20.0}
+
+
+def test_summarize_no_frames():
+    rep = tc.summarize("m", [tc.ShotResult(False, None, False)] * 2)
+    assert rep["frames_received"] == 0 and rep["median_latency_ms"] is None
+    assert rep["flash_visible_ratio"] == 0.0
+
+
+def test_summarize_empty():
+    assert tc.summarize("m", [])["missed"] == 0
+
+
+def test_passes_gate():
+    assert tc.passes_gate({"missed": 0, "flash_visible_ratio": 0.95})
+    assert not tc.passes_gate({"missed": 1, "flash_visible_ratio": 1.0})
+    assert not tc.passes_gate({"missed": 0, "flash_visible_ratio": 0.9})
+
+
+def test_method_order_and_stubs():
+    names = [m.name for m in tc.METHODS]
+    assert names == ["vendor-uvc-xu", "opencv-prop", "vendor-sdk"]
+    for m in tc.METHODS:
+        if m.name in ("vendor-uvc-xu", "vendor-sdk"):
+            ok, reason = m.available()
+            assert not ok and "not implemented" in reason
+
+
+def test_opencv_prop_reports_set_result():
+    class Cap:
+        def __init__(self, ok):
+            self.ok = ok
+            self.calls = []
+
+        def set(self, prop, val):
+            self.calls.append(prop)
+            return self.ok
+
+    class Cam:
+        def __init__(self, ok):
+            self._cap = Cap(ok)
+
+    m = tc.OpenCvPropMethod()
+    ok_cam = Cam(True)
+    m.enable(ok_cam)
+    assert ok_cam._cap.calls
+    try:
+        m.enable(Cam(False))
+    except tc.MethodFailed:
+        pass
+    else:
+        raise AssertionError("expected MethodFailed")
+
+
+def test_select_methods():
+    assert [m.name for m in tc.select_methods("manual")] == ["manual"]
+    assert [m.name for m in tc.select_methods("auto")][-1] != "manual"
