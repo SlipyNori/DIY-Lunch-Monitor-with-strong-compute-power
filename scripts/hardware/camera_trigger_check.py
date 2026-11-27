@@ -183,9 +183,14 @@ def select_methods(choice: str) -> List[Method]:
 
 
 def list_cameras(max_index: int = 8) -> List[int]:
+    """Indexes that open with the same backend OpenCvCamera uses (DSHOW on
+    Windows), so the index printed here is the one the check/server opens."""
+    from diylm.camera.opencv_source import default_backend
+
+    backend = default_backend()
     found = []
     for i in range(max_index):
-        cap = cv2.VideoCapture(i)
+        cap = cv2.VideoCapture(i, backend)
         if cap.isOpened():
             found.append(i)
         cap.release()

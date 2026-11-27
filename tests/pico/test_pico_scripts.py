@@ -113,3 +113,46 @@ def test_selftest_main_disarms_even_when_run_raises(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         selftest.main(["--port", "COM7"])
     assert ser.ctl.armed is False
+
+
+# --- deploy port selection (final review M5) --------------------------------
+
+def _ports(monkeypatch, devices):
+    from types import SimpleNamespace
+
+    from serial.tools import list_ports
+    monkeypatch.setattr(list_ports, "comports",
+                        lambda: [SimpleNamespace(device=d, vid=v) for d, v in devices])
+
+
+def test_deploy_refuses_two_picos_without_port(monkeypatch, capsys):
+    _ports(monkeypatch, [("COM5", 0x2E8A), ("COM7", 0x2E8A), ("COM1", 0x0403)])
+    monkeypatch.setattr(deploy.shutil, "which", lambda name: "mpremote")
+    ran = []
+    monkeypatch.setattr(deploy.subprocess, "run", lambda cmd: ran.append(cmd))
+    assert deploy.main([]) == 2
+    assert ran == []
+    out = capsys.readouterr().out
+    assert "COM5" in out and "COM7" in out and "--port" in out
+
+
+def test_deploy_with_port_ignores_other_picos(monkeypatch):
+    from types import SimpleNamespace
+    _ports(monkeypatch, [("COM5", 0x2E8A), ("COM7", 0x2E8A)])
+    monkeypatch.setattr(deploy.shutil, "which", lambda name: "mpremote")
+    ran = []
+    monkeypatch.setattr(deploy.subprocess, "run",
+                        lambda cmd: ran.append(cmd) or SimpleNamespace(returncode=0))
+    assert deploy.main(["--port", "COM7"]) == 0
+    assert all(c[2] == "COM7" for c in ran)
+
+
+def test_deploy_single_pico_found_automatically(monkeypatch):
+    from types import SimpleNamespace
+    _ports(monkeypatch, [("COM5", 0x2E8A), ("COM1", 0x0403)])
+    monkeypatch.setattr(deploy.shutil, "which", lambda name: "mpremote")
+    ran = []
+    monkeypatch.setattr(deploy.subprocess, "run",
+                        lambda cmd: ran.append(cmd) or SimpleNamespace(returncode=0))
+    assert deploy.main([]) == 0
+    assert ran and all(c[2] == "COM5" for c in ran)

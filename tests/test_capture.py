@@ -53,16 +53,39 @@ def test_missing_camera(tmp_path):
     assert [s for s, _ in statuses] == ["capturing", "failed"]
 
 
+def lockout_rig(tmp_path, cfg):
+    t = [100.0]
+    c1 = QueueCam("cam1")
+    sc, results, _ = make(tmp_path, [c1], clock=lambda: t[0], frame_timeout_s=0.05)
+    sc.arm(cfg)
+
+    def fire(i):
+        c1.put(Frame(img(), t[0], i))
+        sc.handle_event(shot(i))
+    return t, fire, results
+
+
 def test_double_trigger(tmp_path):
-    c1 = FakeCamera("cam1")
-    sc, results, _ = make(tmp_path, [c1], lockout_s=0.3, frame_timeout_s=0.05)
-    sc.arm(CFG)
-    c1.inject(img()); sc.handle_event(shot(1))
-    sc.handle_event(shot(2))
+    # Default lockout_ms 1500 -> host lockout 1.3 s (0.2 s margin, M1).
+    t, fire, results = lockout_rig(tmp_path, CFG)
+    fire(1)
+    t[0] += 1.29; fire(2)
     assert len(results) == 1
-    time.sleep(0.35)
-    c1.inject(img()); sc.handle_event(shot(3))
+    t[0] += 0.02; fire(3)
     assert [r.shot_id for r in results] == [1, 3]
+
+
+def test_host_lockout_follows_cfg_lockout_ms(tmp_path):
+    t, fire, results = lockout_rig(tmp_path, dict(CFG, lockout_ms=3000))
+    fire(1)
+    t[0] += 2.79; fire(2)
+    t[0] += 0.02; fire(3)
+    assert [r.shot_id for r in results] == [1, 3]
+
+
+def test_no_hardcoded_lockout_parameter(tmp_path):
+    with pytest.raises(TypeError):
+        ShotCapture([], tmp_path, lambda r: None, lambda s, d=None: None, lockout_s=1.5)
 
 
 class QueueCam(FakeCamera):

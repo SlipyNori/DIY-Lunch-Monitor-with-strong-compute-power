@@ -180,3 +180,33 @@ def test_safe_disarm_sends_disarm_and_swallows_errors():
 def test_shot_interval_stays_inside_pico_host_timeout():
     # The firmware disarms after 3 s without a host command (F1).
     assert tc.INTERVAL_S < 3.0
+
+
+def test_list_cameras_uses_opencv_camera_backend(monkeypatch):
+    import sys
+
+    from diylm.camera import opencv_source
+    calls = []
+
+    class Cap:
+        def __init__(self, *a):
+            calls.append(a)
+
+        def isOpened(self):
+            return a_open(calls[-1][0])
+
+        def release(self):
+            pass
+
+    def a_open(i):
+        return i == 1
+
+    monkeypatch.setattr(tc.cv2, "VideoCapture", Cap)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert tc.list_cameras(3) == [1]
+    assert calls == [(i, tc.cv2.CAP_DSHOW) for i in range(3)]
+    assert opencv_source.default_backend() == tc.cv2.CAP_DSHOW
+    monkeypatch.setattr(sys, "platform", "linux")
+    calls.clear()
+    tc.list_cameras(1)
+    assert calls == [(0, tc.cv2.CAP_V4L2)]

@@ -23,6 +23,11 @@ READER_JOIN_TIMEOUT_S = 2.0
 TRIGGER_METHODS = ("none", "manual")
 
 
+def default_backend() -> int:
+    """DirectShow on Windows, V4L2 elsewhere (used by every OpenCV camera open)."""
+    return cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
+
+
 def manual_exposure_mode(backend: int) -> float:
     """CAP_PROP_AUTO_EXPOSURE value that selects MANUAL exposure.
 
@@ -114,7 +119,7 @@ class OpenCvCamera:
         self.device_index = device_index
         self.trigger_method = trigger_method
         if backend is None:
-            backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
+            backend = default_backend()
         self.backend = backend
         self._s: Optional[_Session] = None
         self._index = 0

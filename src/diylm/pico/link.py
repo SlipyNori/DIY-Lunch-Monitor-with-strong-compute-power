@@ -28,7 +28,8 @@ def candidate_ports(ports: Iterable) -> list:
 
 
 def probe(port: str, open_serial=serial.Serial, timeout_s: float = 1.0) -> bool:
-    """Ping ``port``; True only if a ``hello`` with app "diylm" arrives in time.
+    """Ping ``port``; True only if a ``hello`` with app "diylm" and our
+    PROTOCOL_VERSION arrives in time (other firmware versions are not ours).
 
     Always closes the port. Only the ping is written.
     """
@@ -42,7 +43,11 @@ def probe(port: str, open_serial=serial.Serial, timeout_s: float = 1.0) -> bool:
         while time.monotonic() < deadline:
             msg = protocol.decode(ser.readline())
             if msg and msg.get("t") == "hello" and msg.get("app") == protocol.APP_ID:
-                return True
+                if msg.get("proto") == protocol.PROTOCOL_VERSION:
+                    return True
+                log.warning("%s: diylm firmware speaks protocol %r, need %d; redeploy it",
+                            port, msg.get("proto"), protocol.PROTOCOL_VERSION)
+                return False
         return False
     except (serial.SerialException, OSError):
         return False

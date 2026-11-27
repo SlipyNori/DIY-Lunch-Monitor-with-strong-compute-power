@@ -110,6 +110,16 @@ def test_probe_wrong_app_false_and_closes():
     assert opened["p"].closed
 
 
+@pytest.mark.parametrize("hello", [{"t": "hello", "app": "diylm", "proto": 2},
+                                   {"t": "hello", "app": "diylm"},
+                                   {"t": "hello", "app": "diylm", "proto": "1"}])
+def test_probe_requires_matching_protocol_version(hello):
+    opened = {}
+    assert probe("p", open_serial=fake_opener({"p": [encode(hello)]}, opened),
+                 timeout_s=0.3) is False
+    assert opened["p"].closed
+
+
 def test_probe_open_failure_false():
     def opener(*a, **k):
         raise serial.SerialException("busy")

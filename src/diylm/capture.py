@@ -16,6 +16,9 @@ from diylm.pico import strobe
 log = logging.getLogger(__name__)
 
 _STALE_S = 0.1
+# The host-side lockout is the Pico's lockout_ms minus this margin, so jitter
+# in event delivery never drops a shot the Pico itself accepted.
+LOCKOUT_MARGIN_S = 0.2
 
 
 @dataclass
@@ -35,7 +38,6 @@ class ShotCapture:
         out_dir: Path,
         on_result: Callable[[CaptureResult], None],
         on_status: Callable[[str, Optional[str]], None],
-        lockout_s: float = 1.5,
         frame_timeout_s: float = 0.25,
         *,
         session_id: Optional[str] = None,
@@ -47,7 +49,7 @@ class ShotCapture:
         self._out_dir = Path(out_dir)
         self._on_result = on_result
         self._on_status = on_status
-        self._lockout_s = lockout_s
+        self._lockout_s = 0.0  # set by arm() from cfg["lockout_ms"]
         self._frame_timeout_s = frame_timeout_s
         self._session = session_id or time.strftime("%Y%m%d-%H%M%S")
         self._clock = clock
@@ -62,6 +64,7 @@ class ShotCapture:
         exp = strobe.exposure_us(cfg)
         with self._lock:
             self._cfg = dict(cfg)
+            self._lockout_s = max(0.0, cfg["lockout_ms"] / 1000.0 - LOCKOUT_MARGIN_S)
             for cam in self._cameras:
                 cam.set_triggered(True)
                 cam.set_exposure_us(exp)

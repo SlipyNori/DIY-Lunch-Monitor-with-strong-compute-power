@@ -14,7 +14,7 @@ if ($Uninstall) {
 }
 $AgentArgs = ($ServerArg | ForEach-Object { "`"--server-arg=$_`"" }) -join " "
 $action = New-ScheduledTaskAction -Execute "uv" `
-    -Argument "run --directory `"$RepoPath`" python -m diylm.agent $AgentArgs" `
+    -Argument "run --extra agent --directory `"$RepoPath`" python -m diylm.agent $AgentArgs" `
     -WorkingDirectory $RepoPath
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
