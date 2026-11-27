@@ -397,6 +397,45 @@ def test_hello_replies_and_firmware_events_are_not_forwarded(ui_dir, tmp_path, c
         rt.shutdown()
 
 
+class SlowCloseCamera(FakeCamera):
+    """close() blocks like a DirectShow read() on an unplugged camera."""
+
+    def close(self):
+        time.sleep(3.0)
+        super().close()
+
+
+def test_shutdown_after_link_lost_is_fast_and_sends_no_disarm(ui_dir, tmp_path):
+    # Final review F5: on undock the agent gives the server 2.5 s to exit. With
+    # the Pico already gone, shutdown must not try to disarm it or wait out
+    # slow joins.
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams, cam_cls=SlowCloseCamera)
+    http = app.test_client()
+    assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "ok")
+    link = links.links[0]
+    link.connected = False  # unplugged; the supervisor may or may not have noticed yet
+    t0 = time.monotonic()
+    rt.shutdown()
+    assert time.monotonic() - t0 < 1.0
+    assert {"c": "disarm"} not in link.sent
+
+
+def test_shutdown_after_disconnected_event_is_fast(ui_dir, tmp_path):
+    links, cams = FakeLinkFactory(), []
+    app, _, rt = hw_app(ui_dir, tmp_path, links, cams, cam_cls=SlowCloseCamera,
+                        finder=lambda: "COM9" if not links.links else None)
+    http = app.test_client()
+    assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "ok")
+    link = links.links[0]
+    link.connected = False
+    link.on_event({"t": "disconnected"})
+    t0 = time.monotonic()
+    rt.shutdown()
+    assert time.monotonic() - t0 < 1.0
+    assert {"c": "disarm"} not in link.sent
+
+
 def test_hardware_ignores_simulate_shot(ui_dir, tmp_path):
     app, sio, rt = create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
                               pico_finder=lambda: None, retry_s=0.05)

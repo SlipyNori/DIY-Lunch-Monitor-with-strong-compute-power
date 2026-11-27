@@ -288,13 +288,40 @@ def test_stop_graceful_closes_ui_and_does_not_kill():
     assert ("close", "ui") in log
 
 
-def test_stop_kills_after_5s():
+def test_stop_kills_after_2_5s():
+    # Final review F5: undock -> backend gone within 5 s. Detection takes at
+    # most 2 polls of 0.5 s (+ one poll of phase), the kill comes 2.5 s later.
     ctl, proc, clock, log = make_ctl(exits=False)
     ctl.start()
     t0 = clock.t
     ctl.stop()
     assert proc.killed
-    assert 5.0 <= clock.t - t0 < 6.0
+    assert 2.5 <= clock.t - t0 < 3.0
+
+
+def test_undock_to_kill_budget_under_5s():
+    from diylm.agent import dock_watch
+    detect = (2 + 1) * dock_watch.POLL_S  # debounce 2 polls, worst-case phase 1 poll
+    assert dock_watch.POLL_S == 0.5 and dock_watch.STOP_TIMEOUT_S == 2.5
+    assert detect + dock_watch.STOP_TIMEOUT_S < 5.0
+
+
+def test_agent_poll_loop_uses_half_second_interval():
+    from diylm.agent.__main__ import _poll
+
+    waits, ticks = [], []
+
+    class Evt:
+        def wait(self, t):
+            waits.append(t)
+            return len(waits) > 3
+
+    class W:
+        def tick(self):
+            ticks.append(1)
+
+    _poll(W(), Evt())
+    assert waits == [0.5] * 4 and len(ticks) == 3
 
 
 def test_stop_without_start_is_noop():

@@ -25,7 +25,11 @@ log = logging.getLogger(__name__)
 UI_URL = "http://localhost:8080"
 HEALTH_URL = UI_URL + "/healthz"
 HEALTH_TIMEOUT_S = 10.0
-STOP_TIMEOUT_S = 5.0
+# Undock -> backend gone within 5 s: the agent polls every POLL_S, an undock
+# is confirmed after 2 polls (DockWatcher debounce), then the backend gets
+# STOP_TIMEOUT_S to exit before it is killed: (2 + 1) * 0.5 + 2.5 = 4 s.
+POLL_S = 0.5
+STOP_TIMEOUT_S = 2.5
 REPROBE_S = 5.0  # re-probe a port that answered "not ours" (may still be booting)
 
 
@@ -221,5 +225,5 @@ class BackendController:
         while proc.poll() is None and self._clock() < deadline:
             self._sleep(0.1)
         if proc.poll() is None:
-            log.warning("backend did not exit in %.0fs; killing", STOP_TIMEOUT_S)
+            log.warning("backend did not exit in %.1fs; killing", STOP_TIMEOUT_S)
             proc.kill()

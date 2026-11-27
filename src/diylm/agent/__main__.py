@@ -13,14 +13,14 @@ import threading
 
 import serial.tools.list_ports
 
-from diylm.agent.dock_watch import BackendController, DockWatcher
+from diylm.agent.dock_watch import POLL_S, BackendController, DockWatcher
 from diylm.pico.link import probe
 
 log = logging.getLogger("diylm.agent")
 
 
 def _poll(watcher: DockWatcher, quit_evt: threading.Event) -> None:
-    while not quit_evt.wait(1.0):
+    while not quit_evt.wait(POLL_S):
         watcher.tick()
 
 

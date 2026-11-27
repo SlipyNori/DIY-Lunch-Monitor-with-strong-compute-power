@@ -30,6 +30,8 @@ POLL_S = 0.5  # link health check + Pico ping interval while connected
 # The firmware disarms itself after 3 s (HOST_TIMEOUT_MS in firmware/pico/main.py)
 # without a host command; the supervisor pings every POLL_S to keep it armed.
 UI_MISSING = "UI not built: run npm run build in ui/"
+JOIN_S = 1.0  # shutdown: wait for the supervisor while the Pico is connected
+LOST_JOIN_S = 0.2  # ...and once the Pico is already gone (undock: exit fast)
 
 
 def opencv_camera_factory(specs: Iterable[tuple],
@@ -91,22 +93,42 @@ class Runtime:
         self._thread.start()
 
     def shutdown(self) -> None:
-        """Stop retrying, disarm the Pico, release cameras and the link."""
+        """Stop retrying, disarm the Pico, release cameras and the link.
+
+        On undock the agent allows the server 2.5 s to exit. When the Pico is
+        already gone (no connection, or it is lost) there is nothing to disarm,
+        so shutdown neither sends the disarm nor waits out slow joins (a
+        camera or serial close blocked on a vanished device): the release runs
+        on a daemon thread and process exit finishes it.
+        """
         with self._lock:
             if self._shut:
                 return
             self._shut = True
             self._stop.set()
         self._wake.set()
+        lost = self._is_lost(self._conn)
         t = self._thread
         if t is not None and t is not threading.current_thread():
-            t.join(timeout=1.0)
+            t.join(timeout=LOST_JOIN_S if lost else JOIN_S)
             if t.is_alive():
                 log.warning("Pico supervisor still busy; it closes what it opens on exit")
         with self._lock:
             conn, self._conn = self._conn, None
-        if conn is not None:
+        if conn is None:
+            return
+        if self._is_lost(conn):
+            log.info("Pico already gone: skipping disarm, releasing in the background")
+            rel = threading.Thread(target=self._close_conn, args=(conn,),
+                                   name="pico-release", daemon=True)
+            rel.start()
+            rel.join(timeout=LOST_JOIN_S)
+        else:
             self._close_conn(conn, disarm=True)
+
+    @staticmethod
+    def _is_lost(conn: Optional[_Conn]) -> bool:
+        return conn is None or conn.lost or not conn.link.connected
 
     def health(self) -> dict:
         out = {"ok": True, "mode": "mock" if self.mock else "hardware", "pico": False}
