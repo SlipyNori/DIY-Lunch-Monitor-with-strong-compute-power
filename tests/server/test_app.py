@@ -409,6 +409,82 @@ def test_hardware_ignores_simulate_shot(ui_dir, tmp_path):
         rt.shutdown()
 
 
+def test_manual_trigger_method_arms_with_opencv_camera(ui_dir, tmp_path, monkeypatch):
+    # Final review F4: --trigger-method manual (camera put in trigger mode by
+    # the vendor's tool) must let the real OpenCvCamera arm.
+    from diylm.camera import opencv_source
+    from diylm.server.app import opencv_camera_factory
+
+    class Cap:
+        def isOpened(self):
+            return True
+
+        def read(self):
+            time.sleep(0.01)
+            return True, np.zeros((4, 4), np.uint8)
+
+        def set(self, *a):
+            return True
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(opencv_source.cv2, "VideoCapture", lambda *a, **k: Cap())
+    links = FakeLinkFactory()
+    app, _, rt = create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
+                            pico_finder=lambda: "COM9",
+                            camera_factory=opencv_camera_factory([("cam1", 0)], "manual"),
+                            link_factory=links, retry_s=0.05)
+    http = app.test_client()
+    try:
+        assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") == "ok")
+        assert {"c": "arm"} in cmds(links.links[0])
+    finally:
+        rt.shutdown()
+
+
+def test_default_trigger_method_stays_trigger_unsupported(ui_dir, tmp_path, monkeypatch):
+    from diylm.camera import opencv_source
+    from diylm.server.app import opencv_camera_factory
+
+    class Cap:
+        def isOpened(self):
+            return True
+
+        def read(self):
+            time.sleep(0.01)
+            return True, np.zeros((4, 4), np.uint8)
+
+        def set(self, *a):
+            return True
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(opencv_source.cv2, "VideoCapture", lambda *a, **k: Cap())
+    links = FakeLinkFactory()
+    app, _, rt = create_app(mock=False, ui_dir=ui_dir, capture_dir=tmp_path / "cap",
+                            pico_finder=lambda: "COM9",
+                            camera_factory=opencv_camera_factory([("cam1", 0)]),
+                            link_factory=links, retry_s=0.05)
+    http = app.test_client()
+    try:
+        assert wait_for(lambda: http.get("/healthz").get_json().get("cameras") ==
+                        "trigger-unsupported")
+        assert_never_armed(links.links[0])
+    finally:
+        rt.shutdown()
+
+
+def test_camera_factory_passes_trigger_method(monkeypatch):
+    from diylm.server.app import opencv_camera_factory
+
+    cams = opencv_camera_factory([("a", 0), ("b", 2)], "manual")()
+    assert [(c.name, c.device_index, c.trigger_method) for c in cams] == [
+        ("a", 0, "manual"), ("b", 2, "manual")]
+    assert opencv_camera_factory([("a", 0)])()[0].trigger_method == "none"
+
+
 # ---------- CLI ----------
 
 def test_cli_defaults():
@@ -416,6 +492,13 @@ def test_cli_defaults():
     assert (a.mock, a.port, a.host) == (False, 8080, "0.0.0.0")
     assert str(a.ui_dir) == "ui/dist" and str(a.capture_dir) == "captures"
     assert a.camera == []
+    assert a.trigger_method == "none"
+
+
+def test_cli_trigger_method():
+    assert parse_args(["--trigger-method", "manual"]).trigger_method == "manual"
+    with pytest.raises(SystemExit):
+        parse_args(["--trigger-method", "opencv-prop"])
 
 
 def test_cli_cameras():

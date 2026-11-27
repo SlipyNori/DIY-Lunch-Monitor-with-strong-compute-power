@@ -271,3 +271,42 @@ def test_fake_camera_accepts_exposure():
     from diylm.camera.fake import FakeCamera
     cam = FakeCamera("f")
     assert cam.set_exposure_us(1500) is True and cam.exposure_us == 1500
+
+
+# --- trigger method (final review F4) ---------------------------------------
+
+def test_default_trigger_method_is_none():
+    assert OpenCvCamera("c", 0).trigger_method == "none"
+
+
+def test_unknown_trigger_method_rejected():
+    with pytest.raises(ValueError):
+        OpenCvCamera("c", 0, trigger_method="opencv-prop")
+
+
+def test_manual_trigger_method_only_flushes(monkeypatch):
+    import threading
+    import time
+
+    gate = threading.Event()
+
+    class OneFrame(FakeCap):
+        def read(self):
+            if self.n:
+                gate.wait(5)
+                return False, None
+            self.n += 1
+            return True, np.zeros((2, 2), np.uint8)
+
+    cap = OneFrame()
+    monkeypatch.setattr(opencv_source.cv2, "VideoCapture", lambda *a, **k: cap)
+    cam = OpenCvCamera("c", 0, trigger_method="manual")
+    cam.open()
+    try:
+        time.sleep(0.1)                 # a free-run frame is waiting in the slot
+        cam.set_triggered(True)         # no raise: the vendor tool set trigger mode
+        assert cam.grab(0.1) is None    # ...and the stale frame was flushed
+        cam.set_triggered(False)
+    finally:
+        gate.set()
+        cam.close()

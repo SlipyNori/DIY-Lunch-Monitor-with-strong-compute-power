@@ -1,5 +1,9 @@
+# Registers the dock agent to start at logon.
+#   -ServerArg passes arguments through to the server, e.g.
+#   powershell -File install_autostart.ps1 -ServerArg "--trigger-method","manual"
 param(
     [string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
+    [string[]]$ServerArg = @(),
     [switch]$Uninstall
 )
 $TaskName = "DIY Launch Monitor Agent"
@@ -8,8 +12,9 @@ if ($Uninstall) {
     Write-Host "Removed task '$TaskName'."
     return
 }
+$AgentArgs = ($ServerArg | ForEach-Object { "`"--server-arg=$_`"" }) -join " "
 $action = New-ScheduledTaskAction -Execute "uv" `
-    -Argument "run --directory `"$RepoPath`" python -m diylm.agent" `
+    -Argument "run --directory `"$RepoPath`" python -m diylm.agent $AgentArgs" `
     -WorkingDirectory $RepoPath
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `

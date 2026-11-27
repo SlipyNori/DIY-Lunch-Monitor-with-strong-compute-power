@@ -24,13 +24,17 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--capture-dir", type=Path, default=Path("captures"))
     p.add_argument("--camera", type=_camera_spec, action="append", default=[], metavar="NAME=INDEX",
                    help="camera to open in hardware mode (repeatable; default cam1=0)")
+    p.add_argument("--trigger-method", choices=["none", "manual"], default="none",
+                   help="how cameras enter hardware-trigger mode: 'manual' = already set "
+                        "with the vendor's tool (camera_trigger_check.py --method manual "
+                        "passed); 'none' (default) = not available, the Pico stays disarmed")
     return p.parse_args(argv)
 
 
 def main(argv=None) -> None:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    factory = opencv_camera_factory(args.camera or [("cam1", 0)])
+    factory = opencv_camera_factory(args.camera or [("cam1", 0)], args.trigger_method)
     app, socketio, runtime = create_app(mock=args.mock, ui_dir=args.ui_dir,
                                         capture_dir=args.capture_dir, camera_factory=factory)
 

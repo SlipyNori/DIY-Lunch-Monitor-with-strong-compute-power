@@ -28,7 +28,10 @@ Plug in the Pico and camera, then:
 uv run python -m diylm.server
 ```
 
-Add `--camera cam1=0` to choose the camera index. Check
+Add `--camera cam1=0` to choose the camera index. Once the camera trigger
+check has passed with `--method manual`, add `--trigger-method manual`
+(otherwise the cameras report `trigger-unsupported` and the Pico stays
+disarmed). Check
 http://localhost:8080/healthz. Wiring, firmware and the camera trigger check
 are in [docs/hardware/phase1-bringup.md](docs/hardware/phase1-bringup.md).
 
@@ -41,8 +44,12 @@ uv sync --extra agent
 uv run python -m diylm.agent
 ```
 
+Pass server options through with `--server-arg` (repeatable, `=` form):
+`uv run python -m diylm.agent --server-arg=--trigger-method --server-arg=manual`.
+
 To start it at logon: `powershell -File scripts/windows/install_autostart.ps1`
-(add `-Uninstall` to remove).
+(add `-ServerArg "--trigger-method","manual"` to pass server options, or
+`-Uninstall` to remove).
 
 ## Docs
 

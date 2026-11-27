@@ -148,8 +148,23 @@ from section 1.
 
 ### 5c. Manual check with the full server
 
+The server can only use a trigger method it knows. Today that is **only
+`manual`** (camera put into trigger mode with the vendor's own tool):
+
+- **The gate passed with `--method manual`:** leave the camera in trigger mode
+  (as the vendor tool set it) and start the server with
+  `--trigger-method manual`.
+- **The gate passed with another method** (`opencv-prop`, `vendor-uvc-xu` or
+  `vendor-sdk`): the server cannot use it yet. That method must first be
+  implemented in `OpenCvCamera.set_triggered`
+  (`src/diylm/camera/opencv_source.py`). Until then the server reports
+  `"cameras": "trigger-unsupported"` and keeps the Pico disarmed.
+- **Without `--trigger-method`** (the default, `none`) the server always
+  reports `trigger-unsupported` and the Pico stays disarmed. That is on
+  purpose: no flashes without a camera ready to catch them.
+
 1. Start the server in hardware mode:
-   `uv run python -m diylm.server`
+   `uv run python -m diylm.server --trigger-method manual`
    (add `--camera cam1=0` to pick the camera index; the default is `cam1=0`).
 2. Open `http://localhost:8080/healthz` and check `"pico": true` and
    `"cameras": "ok"`.
@@ -159,6 +174,11 @@ from section 1.
 This step is yours to do on the real hardware.
 
 1. Dock the Ally; the dock agent (see README) or the server above starts.
+   The agent must pass the same server options on, with `--server-arg`
+   (one per argument, `=` form):
+   `uv run python -m diylm.agent --server-arg=--trigger-method --server-arg=manual`.
+   For auto-start at logon, register it the same way:
+   `powershell -File scripts/windows/install_autostart.ps1 -ServerArg "--trigger-method","manual"`.
 2. With the system armed, clap near the sound sensor.
 3. A folder `captures/<session>/0001/` should appear containing `cam1.png`
    (showing the flash train) and `meta.json` with 4 `flash_us` entries.

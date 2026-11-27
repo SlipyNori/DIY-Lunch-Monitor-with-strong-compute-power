@@ -32,14 +32,17 @@ POLL_S = 0.5  # link health check + Pico ping interval while connected
 UI_MISSING = "UI not built: run npm run build in ui/"
 
 
-def opencv_camera_factory(specs: Iterable[tuple]) -> Callable[[], list]:
-    """Factory building one ``OpenCvCamera(name, index)`` per (name, index)."""
+def opencv_camera_factory(specs: Iterable[tuple],
+                          trigger_method: str = "none") -> Callable[[], list]:
+    """Factory building one ``OpenCvCamera(name, index, trigger_method=...)``
+    per (name, index)."""
     specs = list(specs)
 
     def factory() -> list:
         from diylm.camera.opencv_source import OpenCvCamera
 
-        return [OpenCvCamera(name, index) for name, index in specs]
+        return [OpenCvCamera(name, index, trigger_method=trigger_method)
+                for name, index in specs]
 
     return factory
 

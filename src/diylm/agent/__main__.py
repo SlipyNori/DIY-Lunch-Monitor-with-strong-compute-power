@@ -1,5 +1,14 @@
-"""Agent entry point: poll for the dock, with a tray icon if pystray exists."""
+"""Agent entry point: poll for the dock, with a tray icon if pystray exists.
+
+    python -m diylm.agent [--server-arg=ARG ...]
+
+Each ``--server-arg`` is appended, in order, to the server command line
+(``python -m diylm.server ...``). Use the ``=`` form, since the values start
+with ``--``: ``--server-arg=--trigger-method --server-arg=manual``.
+"""
+import argparse
 import logging
+import sys
 import threading
 
 import serial.tools.list_ports
@@ -15,10 +24,24 @@ def _poll(watcher: DockWatcher, quit_evt: threading.Event) -> None:
         watcher.tick()
 
 
-def main() -> None:
+def parse_args(argv=None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="python -m diylm.agent",
+                                description="Start the diylm server when the dock appears.")
+    p.add_argument("--server-arg", action="append", default=[], metavar="ARG",
+                   help="argument passed through to python -m diylm.server (repeatable, in "
+                        "order; use --server-arg=--flag for values that start with --)")
+    return p.parse_args(argv)
+
+
+def server_command(args: argparse.Namespace) -> list:
+    return [sys.executable, "-m", "diylm.server", *args.server_arg]
+
+
+def main(argv=None) -> None:
+    args = parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    ctl = BackendController()
+    ctl = BackendController(command=server_command(args))
     watcher = DockWatcher(serial.tools.list_ports.comports, probe, ctl.start, ctl.stop)
     quit_evt = threading.Event()
     try:

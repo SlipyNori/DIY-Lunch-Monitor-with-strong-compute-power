@@ -14,6 +14,13 @@ from diylm.camera.base import CameraDisconnected, Frame, TriggerUnsupported
 log = logging.getLogger(__name__)
 
 READER_JOIN_TIMEOUT_S = 2.0
+# How set_triggered(True) puts the camera in hardware-trigger mode:
+#   "none"    no confirmed method: TriggerUnsupported (the Pico stays disarmed)
+#   "manual"  the vendor's own tool already did it (camera_trigger_check.py
+#             --method manual passed); set_triggered only flushes
+# A method the trigger check found in code (e.g. opencv-prop) must be added
+# here before the server can use it.
+TRIGGER_METHODS = ("none", "manual")
 
 
 def manual_exposure_mode(backend: int) -> float:
@@ -98,9 +105,14 @@ class OpenCvCamera:
     """``read()`` has no timeout, so a reader thread keeps the latest frame in a
     1-slot queue and ``grab`` waits on it."""
 
-    def __init__(self, name: str, device_index: int, backend: Optional[int] = None):
+    def __init__(self, name: str, device_index: int, backend: Optional[int] = None,
+                 trigger_method: str = "none"):
+        if trigger_method not in TRIGGER_METHODS:
+            raise ValueError(f"trigger_method must be one of {TRIGGER_METHODS}, "
+                             f"got {trigger_method!r}")
         self.name = name
         self.device_index = device_index
+        self.trigger_method = trigger_method
         if backend is None:
             backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
         self.backend = backend
@@ -156,6 +168,8 @@ class OpenCvCamera:
 
     def set_triggered(self, enabled: bool) -> None:
         self.flush()
+        if self.trigger_method == "manual":
+            return  # trigger mode was set with the vendor's tool; nothing to switch
         raise TriggerUnsupported(
             "no trigger-enable method confirmed yet; run "
             "scripts/hardware/camera_trigger_check.py (see docs/hardware/phase1-bringup.md)")
